@@ -1,0 +1,309 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import WebSocket from 'ws';
+
+import {
+  parseDecklistText,
+  exportDeckToText,
+  createInitialRoomState,
+  createPlayerState,
+  applyTableAction,
+  sanitizeRoomStateForPlayer,
+  HIDDEN_CARD_DEF,
+} from '../dist/shared/src/index.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const rootDir = path.resolve(__dirname, '../..');
+
+function makeCard(id, name, extra = {}) {
+  return {
+    id,
+    name,
+    manaCost: '{1}',
+    cmc: 1,
+    typeLine: 'Artifact',
+    oracleText: 'Tap for mana.',
+    colors: [],
+    colorIdentity: [],
+    imageUrl: `https://example.com/${id}.jpg`,
+    ...extra,
+  };
+}
+
+function makeSampleDeck() {
+  return {
+    id: 'deck-test-1',
+    name: 'Test Commander Deck',
+    format: 'commander',
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+    cards: [
+      { card: makeCard('cmd-1', 'Atarka, World Render', { typeLine: 'Legendary Creature — Dragon' }), quantity: 1, board: 'commander' },
+      { card: makeCard('c-1', 'Sol Ring'), quantity: 1, board: 'main' },
+      { card: makeCard('c-2', 'Arcane Signet'), quantity: 1, board: 'main' },
+      { card: makeCard('c-3', 'Forest', { typeLine: 'Basic Land — Forest' }), quantity: 6, board: 'main' },
+      {
+        card: makeCard('c-4', 'Delver of Secrets // Insectile Aberration', {
+          typeLine: 'Creature — Human Wizard',
+          backFace: {
+            name: 'Insectile Aberration',
+            imageUrl: 'https://example.com/delver-back.jpg',
+            typeLine: 'Creature — Human Insect',
+            manaCost: '',
+            oracleText: 'Flying',
+          },
+        }),
+        quantity: 2,
+        board: 'main',
+      },
+      { card: makeCard('sb-1', 'Negate'), quantity: 2, board: 'sideboard' },
+    ],
+  };
+}
+
+test('deckParser handles Commander, Arena, Archidekt, Moxfield, Sideboard & roundtrip export', () => {
+  const input = `
+Commander
+1 Atarka, World Render (SCD) 216 *CMDR*
+
+Deck
+1x Sol Ring (CMM) 972 [Ramp] *F*
+4 Lightning Bolt (STA) 42
+2 Delver of Secrets / Insectile Aberration (ISD) 51
+
+Sideboard
+SB: 2 Negate [Protection]
+`;
+  const parsed = parseDecklistText(input);
+  assert.equal(parsed.length, 5);
+
+  const cmd = parsed.find((c) => c.board === 'commander');
+  assert.equal(cmd?.name, 'Atarka, World Render');
+  assert.equal(cmd?.setCode, 'scd');
+  assert.equal(cmd?.collectorNumber, '216');
+
+  const sol = parsed.find((c) => c.name === 'Sol Ring');
+  assert.equal(sol?.quantity, 1);
+  assert.equal(sol?.setCode, 'cmm');
+
+  const delver = parsed.find((c) => c.name.includes('Delver'));
+  assert.equal(delver?.name, 'Delver of Secrets // Insectile Aberration');
+
+  const sb = parsed.find((c) => c.board === 'sideboard');
+  assert.equal(sb?.name, 'Negate');
+  assert.equal(sb?.quantity, 2);
+
+  const exported = exportDeckToText(makeSampleDeck());
+  assert.match(exported, /Commander\n1 Atarka, World Render/);
+  assert.match(exported, /Sideboard\n2 Negate/);
+});
+
+test('tableEngine manual operations and multiplayer privacy sanitizer', () => {
+  let state = createInitialRoomState('TEST01', 'commander', 'p1', 'Alice');
+  const bob = createPlayerState('p2', 'Bob', 1, 40);
+  state = { ...state, players: [...state.players, bob] };
+
+  // Alice loads deck (1 commander + 10 mainboard, sideboard stays out of library)
+  state = applyTableAction(state, 'p1', {
+    type: 'LOAD_DECK',
+    deck: makeSampleDeck(),
+    resetLife: true,
+  });
+  assert.equal(state.players[0].command.length, 1);
+  assert.equal(state.players[0].library.length, 10);
+
+  // Alice draws 3 cards
+  state = applyTableAction(state, 'p1', { type: 'DRAW', count: 3 });
+  assert.equal(state.players[0].hand.length, 3);
+  assert.equal(state.players[0].library.length, 7);
+
+  // Privacy check: Bob MUST NOT see Alice's hand or library cards
+  const bobView1 = sanitizeRoomStateForPlayer(state, 'p2');
+  assert.equal(bobView1.players[0].hand.length, 3);
+  for (const c of bobView1.players[0].hand) {
+    assert.equal(c.card.id, HIDDEN_CARD_DEF.id);
+  }
+  for (const c of bobView1.players[0].library) {
+    assert.equal(c.card.id, HIDDEN_CARD_DEF.id);
+  }
+
+  // Alice plays a card face-down (morph) onto battlefield
+  const playedCardId = state.players[0].hand[0].instanceId;
+  state = applyTableAction(state, 'p1', {
+    type: 'MOVE_CARD',
+    instanceId: playedCardId,
+    toZone: 'battlefield',
+    faceDown: true,
+    x: 40,
+    y: 45,
+  });
+  assert.equal(state.players[0].battlefield.length, 1);
+  assert.equal(state.players[0].battlefield[0].faceDown, true);
+
+  // Alice sees real face-down card; Bob only sees hidden card back!
+  const aliceView = sanitizeRoomStateForPlayer(state, 'p1');
+  const bobView2 = sanitizeRoomStateForPlayer(state, 'p2');
+  assert.notEqual(aliceView.players[0].battlefield[0].card.id, HIDDEN_CARD_DEF.id);
+  assert.equal(bobView2.players[0].battlefield[0].card.id, HIDDEN_CARD_DEF.id);
+
+  // Click to tap, add +1/+1 counters, turn face-up, clone
+  state = applyTableAction(state, 'p1', { type: 'TAP_CARDS', instanceIds: [playedCardId] });
+  assert.equal(state.players[0].battlefield[0].tapped, true);
+
+  state = applyTableAction(state, 'p1', {
+    type: 'UPDATE_COUNTER',
+    instanceId: playedCardId,
+    label: '+1/+1',
+    delta: 2,
+  });
+  assert.equal(state.players[0].battlefield[0].counters[0].count, 2);
+
+  state = applyTableAction(state, 'p1', { type: 'TOGGLE_FACE_DOWN', instanceId: playedCardId });
+  const bobView3 = sanitizeRoomStateForPlayer(state, 'p2');
+  assert.notEqual(bobView3.players[0].battlefield[0].card.id, HIDDEN_CARD_DEF.id);
+
+  // Commander damage with life deduction
+  state = applyTableAction(state, 'p2', {
+    type: 'UPDATE_COMMANDER_DAMAGE',
+    targetPlayerId: 'p2',
+    fromPlayerId: 'p1',
+    delta: 6,
+    alsoAdjustLife: true,
+  });
+  assert.equal(state.players[1].commanderDamage['p1'], 6);
+  assert.equal(state.players[1].life, 34);
+
+  // Scry / peek top 3: put 1 bottom, 1 hand, 1 top
+  const top3 = state.players[0].library.slice(0, 3);
+  state = applyTableAction(state, 'p1', {
+    type: 'REORDER_TOP_LIBRARY',
+    peekCount: 3,
+    dispositions: [
+      { instanceId: top3[0].instanceId, destination: 'bottom' },
+      { instanceId: top3[1].instanceId, destination: 'hand' },
+      { instanceId: top3[2].instanceId, destination: 'top' },
+    ],
+  });
+  assert.equal(state.players[0].library[0].instanceId, top3[2].instanceId);
+  assert.equal(
+    state.players[0].library[state.players[0].library.length - 1].instanceId,
+    top3[0].instanceId
+  );
+});
+
+test('Live HTTP API + 2-player WebSocket room sync & privacy', async () => {
+  const testPort = 3491;
+  const serverEntry = path.join(rootDir, 'server/dist/server/src/index.js');
+  const proc = spawn(process.execPath, [serverEntry], {
+    env: { ...process.env, PORT: String(testPort) },
+    stdio: 'pipe',
+  });
+
+  let stderrBuf = '';
+  proc.stderr.on('data', (c) => {
+    stderrBuf += c.toString();
+  });
+
+  try {
+    // Wait for server startup
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(
+        () => reject(new Error(`Server failed to start in time. stderr: ${stderrBuf}`)),
+        8000
+      );
+      proc.stdout.on('data', (chunk) => {
+        if (chunk.toString().includes('ManaMat server running')) {
+          clearTimeout(timer);
+          resolve();
+        }
+      });
+      proc.on('exit', (code) => {
+        clearTimeout(timer);
+        reject(new Error(`Server exited early with code ${code}. stderr: ${stderrBuf}`));
+      });
+    });
+
+    // 1. Check /api/health
+    const health = await fetch(`http://127.0.0.1:${testPort}/api/health`).then((r) => r.json());
+    assert.equal(health.ok, true);
+
+    // 2. Check built-in precon endpoint
+    const precon = await fetch(
+      `http://127.0.0.1:${testPort}/api/precons/builtin-draconic-destruction`
+    ).then((r) => r.json());
+    assert.equal(precon.format, 'commander');
+    assert.ok(precon.entries.length > 50);
+
+    // 3. Connect Alice & Bob via WebSocket
+    const waitMessage = (ws, predicate) =>
+      new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('WS message timeout')), 5000);
+        const handler = (raw) => {
+          const msg = JSON.parse(raw.toString());
+          if (predicate(msg)) {
+            clearTimeout(timer);
+            ws.off('message', handler);
+            resolve(msg);
+          }
+        };
+        ws.on('message', handler);
+      });
+
+    const aliceWs = new WebSocket(`ws://127.0.0.1:${testPort}/ws`);
+    await new Promise((res, rej) => {
+      aliceWs.once('open', res);
+      aliceWs.once('error', rej);
+    });
+
+    const joinedAlicePromise = waitMessage(aliceWs, (m) => m.type === 'ROOM_JOINED');
+    aliceWs.send(
+      JSON.stringify({
+        type: 'CREATE_ROOM',
+        playerName: 'Alice',
+        format: 'commander',
+        deck: makeSampleDeck(),
+      })
+    );
+    const joinedAlice = await joinedAlicePromise;
+    assert.equal(joinedAlice.state.players.length, 1);
+
+    // Check /api/rooms/:code summary
+    const summary = await fetch(
+      `http://127.0.0.1:${testPort}/api/rooms/${joinedAlice.roomCode}`
+    ).then((r) => r.json());
+    assert.equal(summary.playerCount, 1);
+
+    const bobWs = new WebSocket(`ws://127.0.0.1:${testPort}/ws`);
+    await new Promise((res, rej) => {
+      bobWs.once('open', res);
+      bobWs.once('error', rej);
+    });
+    const joinedBobPromise = waitMessage(bobWs, (m) => m.type === 'ROOM_JOINED');
+    bobWs.send(
+      JSON.stringify({
+        type: 'JOIN_ROOM',
+        roomCode: joinedAlice.roomCode,
+        playerName: 'Bob',
+      })
+    );
+    const joinedBob = await joinedBobPromise;
+    assert.equal(joinedBob.state.players.length, 2);
+
+    // Alice draws 2 cards; Bob receives sanitized STATE_UPDATE where Alice's hand is hidden
+    const bobUpdatePromise = waitMessage(
+      bobWs,
+      (m) => m.type === 'STATE_UPDATE' && m.state.players[0].hand.length === 2
+    );
+    aliceWs.send(JSON.stringify({ type: 'ACTION', action: { type: 'DRAW', count: 2 } }));
+    const bobUpdate = await bobUpdatePromise;
+    assert.equal(bobUpdate.state.players[0].hand[0].card.id, HIDDEN_CARD_DEF.id);
+
+    aliceWs.close();
+    bobWs.close();
+  } finally {
+    proc.kill();
+  }
+});

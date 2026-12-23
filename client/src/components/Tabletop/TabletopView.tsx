@@ -1,0 +1,1669 @@
+import React, { useEffect, useRef, useState, useCallback } from 'react';
+import {
+  Shuffle,
+  RotateCcw,
+  Sparkles,
+  Dices,
+  Crosshair,
+  Eye,
+  EyeOff,
+  Search,
+  Copy,
+  Check,
+  ChevronRight,
+  LogOut,
+  MessageSquare,
+  Crown,
+  Flame,
+  Shield,
+  BookOpen,
+  Maximize2,
+  Minimize2,
+  Send,
+  FolderOpen,
+  Keyboard,
+} from 'lucide-react';
+import {
+  PHASES,
+  type CardDefinition,
+  type CardInstance,
+  type Deck,
+  type ManaPool,
+  type RoomState,
+  type TableAction,
+  type ZoneName,
+} from '@shared/types';
+import { CardBack } from '../common/CardBack';
+import { CardPreviewPane } from '../common/CardPreviewPane';
+import { BattlefieldCard } from './BattlefieldCard';
+import { CardContextMenu } from './CardContextMenu';
+import {
+  CountersModal,
+  DiceModal,
+  LoadDeckModal,
+  ScryPeekModal,
+  TokenModal,
+  ZoneBrowserModal,
+} from './TableModals';
+
+interface TabletopViewProps {
+  roomState: RoomState;
+  myPlayerId: string;
+  isSolo: boolean;
+  connectionStatus: string;
+  savedDecks: Deck[];
+  onAction: (action: TableAction) => void;
+  onExit: () => void;
+}
+
+const MANA_KEYS: Array<{ key: keyof ManaPool; bg: string; label: string }> = [
+  { key: 'W', bg: 'bg-amber-100 text-amber-950', label: 'W' },
+  { key: 'U', bg: 'bg-sky-500 text-white', label: 'U' },
+  { key: 'B', bg: 'bg-purple-900 text-purple-100', label: 'B' },
+  { key: 'R', bg: 'bg-red-600 text-white', label: 'R' },
+  { key: 'G', bg: 'bg-emerald-600 text-white', label: 'G' },
+  { key: 'C', bg: 'bg-slate-400 text-slate-950', label: 'C' },
+];
+
+export const TabletopView: React.FC<TabletopViewProps> = ({
+  roomState,
+  myPlayerId,
+  isSolo,
+  connectionStatus,
+  savedDecks,
+  onAction,
+  onExit,
+}) => {
+  const myPlayer = roomState.players.find((p) => p.id === myPlayerId) ?? roomState.players[0];
+  const opponents = roomState.players.filter((p) => p.id !== myPlayer.id);
+
+  // Selection, Hover Inspector, Context Menu
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [hovered, setHovered] = useState<{
+    card: CardDefinition | null;
+    flipped: boolean;
+    hidden: boolean;
+  }>({ card: null, flipped: false, hidden: false });
+  const [contextMenu, setContextMenu] = useState<{
+    instance: CardInstance;
+    x: number;
+    y: number;
+  } | null>(null);
+
+  // Modals & Drawers
+  const [showTokens, setShowTokens] = useState(false);
+  const [showDice, setShowDice] = useState(false);
+  const [showCounters, setShowCounters] = useState(false);
+  const [showLoadDeck, setShowLoadDeck] = useState(false);
+  const [showShortcuts, setShowShortcuts] = useState(false);
+  const [scryCount, setScryCount] = useState<number | null>(null);
+  const [zoneBrowser, setZoneBrowser] = useState<{
+    playerId: string;
+    zone: ZoneName;
+    title: string;
+  } | null>(null);
+  const [expandedOppId, setExpandedOppId] = useState<string | null>(null);
+  const [showSidebar, setShowSidebar] = useState(true);
+  const [copiedLink, setCopiedLink] = useState(false);
+  const [chatText, setChatText] = useState('');
+
+  // Target Arrow Drawing Mode
+  const [arrowMode, setArrowMode] = useState(false);
+  const [arrowDraft, setArrowDraft] = useState<{
+    fromCardId?: string;
+    startX: number;
+    startY: number;
+    curX: number;
+    curY: number;
+  } | null>(null);
+
+  // Dragging & Marquee Selection State
+  const tableContainerRef = useRef<HTMLDivElement | null>(null);
+  const myMatRef = useRef<HTMLDivElement | null>(null);
+  const [dragVisual, setDragVisual] = useState<{
+    ids: string[];
+    dxPct: number;
+    dyPct: number;
+    overZone: ZoneName | null;
+  } | null>(null);
+  const [handDrag, setHandDrag] = useState<{
+    card: CardInstance;
+    clientX: number;
+    clientY: number;
+    shiftKey: boolean;
+  } | null>(null);
+  const [marquee, setMarquee] = useState<{
+    x1: number;
+    y1: number;
+    x2: number;
+    y2: number;
+  } | null>(null);
+
+  // Arrow coordinates recomputed on layout/state changes
+  const [renderedArrows, setRenderedArrows] = useState<
+    Array<{ id: string; x1: number; y1: number; x2: number; y2: number; color: string }>
+  >([]);
+
+  const recomputeArrows = useCallback(() => {
+    const root = tableContainerRef.current;
+    if (!root || roomState.arrows.length === 0) {
+      setRenderedArrows([]);
+      return;
+    }
+    const rootRect = root.getBoundingClientRect();
+    const next: Array<{ id: string; x1: number; y1: number; x2: number; y2: number; color: string }> =
+      [];
+
+    const locatePoint = (cardId?: string, playerId?: string) => {
+      if (cardId) {
+        const el = root.querySelector(`[data-card-id="${CSS.escape(cardId)}"]`);
+        if (el) {
+          const r = el.getBoundingClientRect();
+          return { x: r.left + r.width / 2 - rootRect.left, y: r.top + r.height / 2 - rootRect.top };
+        }
+      }
+      if (playerId) {
+        const el = root.querySelector(`[data-player-mat="${CSS.escape(playerId)}"]`);
+        if (el) {
+          const r = el.getBoundingClientRect();
+          return { x: r.left + r.width / 2 - rootRect.left, y: r.top + r.height / 2 - rootRect.top };
+        }
+      }
+      return null;
+    };
+
+    for (const arr of roomState.arrows) {
+      const from = locatePoint(arr.fromCardId, arr.fromPlayerId);
+      const to = locatePoint(arr.toCardId, arr.toPlayerId);
+      if (from && to) {
+        next.push({ id: arr.id, x1: from.x, y1: from.y, x2: to.x, y2: to.y, color: arr.color });
+      }
+    }
+    setRenderedArrows(next);
+  }, [roomState.arrows, roomState.players]);
+
+  useEffect(() => {
+    recomputeArrows();
+    window.addEventListener('resize', recomputeArrows);
+    return () => window.removeEventListener('resize', recomputeArrows);
+  }, [recomputeArrows]);
+
+  // Keyboard shortcuts
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (
+        document.activeElement?.tagName === 'INPUT' ||
+        document.activeElement?.tagName === 'TEXTAREA'
+      ) {
+        return;
+      }
+      const key = e.key.toLowerCase();
+      if (key === 'escape') {
+        setSelectedIds([]);
+        setArrowMode(false);
+        setArrowDraft(null);
+        setContextMenu(null);
+        return;
+      }
+      if (key === 'd') {
+        onAction({ type: 'DRAW', count: 1 });
+      } else if (key === 'u') {
+        onAction({ type: 'UNTAP_ALL' });
+      } else if (key === 's') {
+        onAction({ type: 'SHUFFLE_LIBRARY' });
+      } else if (key === 't' && selectedIds.length > 0) {
+        onAction({ type: 'TAP_CARDS', instanceIds: selectedIds });
+      } else if (key === 'f' && selectedIds.length === 1) {
+        onAction({ type: 'FLIP_CARD', instanceId: selectedIds[0] });
+      } else if (key === 'm' && selectedIds.length === 1) {
+        onAction({ type: 'TOGGLE_FACE_DOWN', instanceId: selectedIds[0] });
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onAction, selectedIds]);
+
+  const detectDropZone = (clientX: number, clientY: number): ZoneName | null => {
+    const els = document.elementsFromPoint(clientX, clientY);
+    for (const el of els) {
+      const zoneAttr = (el as HTMLElement).dataset?.dropZone as ZoneName | undefined;
+      if (zoneAttr) return zoneAttr;
+    }
+    return null;
+  };
+
+  // Dragging cards already on your battlefield
+  const handleBattlefieldDragStart = (
+    instance: CardInstance,
+    e: React.PointerEvent<HTMLDivElement>
+  ) => {
+    const mat = myMatRef.current;
+    if (!mat) return;
+    const matRect = mat.getBoundingClientRect();
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const groupIds = selectedIds.includes(instance.instanceId)
+      ? selectedIds
+      : [instance.instanceId];
+
+    let movedEnough = false;
+
+    const onMove = (ev: PointerEvent) => {
+      const dx = ev.clientX - startX;
+      const dy = ev.clientY - startY;
+      if (!movedEnough && Math.hypot(dx, dy) < 5) return;
+      movedEnough = true;
+      const dxPct = (dx / matRect.width) * 100;
+      const dyPct = (dy / matRect.height) * 100;
+      const overZone = detectDropZone(ev.clientX, ev.clientY);
+      setDragVisual({ ids: groupIds, dxPct, dyPct, overZone });
+    };
+
+    const onUp = (ev: PointerEvent) => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+
+      if (movedEnough) {
+        const dropZone = detectDropZone(ev.clientX, ev.clientY);
+        if (dropZone && dropZone !== 'battlefield') {
+          onAction({
+            type: 'MOVE_CARDS_BATCH',
+            instanceIds: groupIds,
+            toZone: dropZone,
+            position: 'top',
+          });
+          setSelectedIds([]);
+        } else {
+          const dxPct = ((ev.clientX - startX) / matRect.width) * 100;
+          const dyPct = ((ev.clientY - startY) / matRect.height) * 100;
+          const moves = groupIds
+            .map((id) => {
+              const card = myPlayer.battlefield.find((c) => c.instanceId === id);
+              if (!card) return null;
+              return { instanceId: id, x: card.x + dxPct, y: card.y + dyPct };
+            })
+            .filter((m): m is { instanceId: string; x: number; y: number } => Boolean(m));
+          if (moves.length > 0) {
+            onAction({ type: 'MOVE_ON_BATTLEFIELD', moves, bringToFront: true });
+          }
+        }
+      }
+      setDragVisual(null);
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  // Dragging cards from Hand / Command Zone onto Playmat or other zones
+  const startZoneCardDrag = (
+    card: CardInstance,
+    e: React.PointerEvent<HTMLElement>
+  ) => {
+    if (e.button === 2) return;
+    const startX = e.clientX;
+    const startY = e.clientY;
+    let dragging = false;
+
+    const onMove = (ev: PointerEvent) => {
+      if (!dragging && Math.hypot(ev.clientX - startX, ev.clientY - startY) < 6) return;
+      dragging = true;
+      setHandDrag({
+        card,
+        clientX: ev.clientX,
+        clientY: ev.clientY,
+        shiftKey: ev.shiftKey,
+      });
+    };
+
+    const onUp = (ev: PointerEvent) => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      if (dragging) {
+        const dropZone = detectDropZone(ev.clientX, ev.clientY);
+        const mat = myMatRef.current;
+        if (dropZone && dropZone !== card.zone) {
+          onAction({
+            type: 'MOVE_CARD',
+            instanceId: card.instanceId,
+            toZone: dropZone,
+            position: 'top',
+            faceDown: ev.shiftKey && dropZone === 'battlefield',
+          });
+        } else if (mat) {
+          const r = mat.getBoundingClientRect();
+          if (
+            ev.clientX >= r.left &&
+            ev.clientX <= r.right &&
+            ev.clientY >= r.top &&
+            ev.clientY <= r.bottom
+          ) {
+            const x = ((ev.clientX - r.left) / r.width) * 100;
+            const y = ((ev.clientY - r.top) / r.height) * 100;
+            onAction({
+              type: 'MOVE_CARD',
+              instanceId: card.instanceId,
+              toZone: 'battlefield',
+              x,
+              y,
+              faceDown: ev.shiftKey,
+            });
+          }
+        }
+      }
+      setHandDrag(null);
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  // Marquee multi-select on empty playmat
+  const handleMatPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 || arrowMode) return;
+    const mat = myMatRef.current;
+    if (!mat) return;
+    const rect = mat.getBoundingClientRect();
+    const x1 = ((e.clientX - rect.left) / rect.width) * 100;
+    const y1 = ((e.clientY - rect.top) / rect.height) * 100;
+    setSelectedIds([]);
+
+    const onMove = (ev: PointerEvent) => {
+      const x2 = Math.max(0, Math.min(100, ((ev.clientX - rect.left) / rect.width) * 100));
+      const y2 = Math.max(0, Math.min(100, ((ev.clientY - rect.top) / rect.height) * 100));
+      setMarquee({ x1, y1, x2, y2 });
+    };
+
+    const onUp = (ev: PointerEvent) => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      const x2 = Math.max(0, Math.min(100, ((ev.clientX - rect.left) / rect.width) * 100));
+      const y2 = Math.max(0, Math.min(100, ((ev.clientY - rect.top) / rect.height) * 100));
+      if (Math.abs(x2 - x1) > 2 || Math.abs(y2 - y1) > 2) {
+        const minX = Math.min(x1, x2);
+        const maxX = Math.max(x1, x2);
+        const minY = Math.min(y1, y2);
+        const maxY = Math.max(y1, y2);
+        const hits = myPlayer.battlefield
+          .filter((c) => c.x >= minX && c.x <= maxX && c.y >= minY && c.y <= maxY)
+          .map((c) => c.instanceId);
+        setSelectedIds(hits);
+      }
+      setMarquee(null);
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  // Targeting Arrow Drag
+  const handleArrowStart = (instance: CardInstance, e: React.PointerEvent<HTMLDivElement>) => {
+    const root = tableContainerRef.current;
+    if (!root) return;
+    const r = root.getBoundingClientRect();
+    const startX = e.clientX - r.left;
+    const startY = e.clientY - r.top;
+    setArrowDraft({
+      fromCardId: instance.instanceId,
+      startX,
+      startY,
+      curX: startX,
+      curY: startY,
+    });
+
+    const onMove = (ev: PointerEvent) => {
+      setArrowDraft((prev) =>
+        prev ? { ...prev, curX: ev.clientX - r.left, curY: ev.clientY - r.top } : null
+      );
+    };
+    const onUp = (ev: PointerEvent) => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      const els = document.elementsFromPoint(ev.clientX, ev.clientY);
+      let targetCardId: string | undefined;
+      let targetPlayerId: string | undefined;
+      for (const el of els) {
+        const h = el as HTMLElement;
+        if (!targetCardId && h.dataset?.cardId && h.dataset.cardId !== instance.instanceId) {
+          targetCardId = h.dataset.cardId;
+          targetPlayerId = h.dataset.playerId;
+        }
+        if (!targetPlayerId && h.dataset?.playerMat) {
+          targetPlayerId = h.dataset.playerMat;
+        }
+      }
+      if (targetPlayerId) {
+        onAction({
+          type: 'ADD_ARROW',
+          fromCardId: instance.instanceId,
+          toPlayerId: targetPlayerId,
+          toCardId: targetCardId,
+        });
+      }
+      setArrowDraft(null);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  const handleCopyInvite = async () => {
+    const url = `${window.location.origin}${window.location.pathname}?room=${roomState.roomCode}`;
+    await navigator.clipboard.writeText(url);
+    setCopiedLink(true);
+    setTimeout(() => setCopiedLink(false), 2000);
+  };
+
+  const activeTurnPlayer = roomState.players.find((p) => p.id === roomState.activePlayerId);
+  const myCardWidth = opponents.length > 0 ? 88 : 104;
+  const oppCardWidth = opponents.length >= 2 && !expandedOppId ? 62 : 78;
+
+  const browserPlayer = zoneBrowser
+    ? roomState.players.find((p) => p.id === zoneBrowser.playerId)
+    : null;
+  const browserCards =
+    browserPlayer && zoneBrowser ? browserPlayer[zoneBrowser.zone] : [];
+
+  return (
+    <div
+      ref={tableContainerRef}
+      className="relative flex h-screen w-screen flex-col overflow-hidden bg-[#090d14] select-none"
+    >
+      {/* Top Tabletop Control Bar */}
+      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/90 bg-slate-950/95 px-3 py-1.5 z-30">
+        <div className="flex items-center gap-2.5">
+          <button
+            type="button"
+            onClick={onExit}
+            className="flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-900 px-2 py-1 text-xs text-slate-300 hover:bg-slate-800 hover:text-white"
+            title="Return to Deck Workshop"
+          >
+            <LogOut className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Decks</span>
+          </button>
+
+          {isSolo ? (
+            <span className="rounded-full border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-bold text-emerald-300">
+              Solo Playtest
+            </span>
+          ) : (
+            <div className="flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-xs">
+              <span
+                className={`h-2 w-2 rounded-full ${
+                  connectionStatus === 'connected' ? 'bg-emerald-400' : 'bg-amber-400 animate-pulse'
+                }`}
+              />
+              <span className="text-slate-400">Room</span>
+              <span className="font-mono font-bold tracking-wider text-amber-300">
+                {roomState.roomCode}
+              </span>
+              <button
+                type="button"
+                onClick={() => void handleCopyInvite()}
+                className="ml-1 flex items-center gap-1 rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-200 hover:bg-amber-500 hover:text-slate-950"
+              >
+                {copiedLink ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                {copiedLink ? 'Copied!' : 'Invite'}
+              </button>
+            </div>
+          )}
+
+          {/* Turn & Phase Manual Strip */}
+          <div className="hidden md:flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-900/90 p-0.5 text-[11px]">
+            <span className="px-2 font-bold text-slate-300">
+              T{roomState.turnNumber} ·{' '}
+              <span style={{ color: activeTurnPlayer?.color }}>
+                {activeTurnPlayer?.name}
+              </span>
+            </span>
+            {PHASES.map((ph) => (
+              <button
+                key={ph.id}
+                type="button"
+                onClick={() => onAction({ type: 'SET_PHASE', phase: ph.id })}
+                title={`${ph.label} (manual indicator only)`}
+                className={`rounded px-1.5 py-0.5 font-semibold transition ${
+                  roomState.phase === ph.id
+                    ? 'bg-amber-500 text-slate-950'
+                    : 'text-slate-400 hover:bg-slate-800 hover:text-slate-200'
+                }`}
+              >
+                {ph.short}
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={() => onAction({ type: 'PASS_TURN' })}
+              className="ml-1 flex items-center gap-0.5 rounded bg-slate-800 px-2 py-0.5 font-semibold text-amber-300 hover:bg-slate-700"
+            >
+              Pass
+              <ChevronRight className="h-3 w-3" />
+            </button>
+          </div>
+        </div>
+
+        {/* Utility Items Toolbar */}
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setShowTokens(true)}
+            className="flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs font-semibold text-indigo-300 hover:bg-slate-800"
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            Tokens
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowDice(true)}
+            className="flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs font-semibold text-amber-300 hover:bg-slate-800"
+          >
+            <Dices className="h-3.5 w-3.5" />
+            Dice/Coin
+          </button>
+          <button
+            type="button"
+            onClick={() => setArrowMode((v) => !v)}
+            title="Toggle target/attack arrow drawing (or hold Alt + drag any card)"
+            className={`flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold transition ${
+              arrowMode
+                ? 'border-amber-400 bg-amber-500 text-slate-950'
+                : 'border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800'
+            }`}
+          >
+            <Crosshair className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Arrow</span>
+          </button>
+          {roomState.arrows.length > 0 && (
+            <button
+              type="button"
+              onClick={() => onAction({ type: 'CLEAR_ARROWS' })}
+              className="rounded-lg border border-red-500/40 bg-red-950/50 px-2 py-1 text-[11px] font-semibold text-red-300 hover:bg-red-900/60"
+            >
+              Clear Arrows ({roomState.arrows.length})
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setShowLoadDeck(true)}
+            className="flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-slate-300 hover:bg-slate-800"
+            title="Load / Switch Deck"
+          >
+            <FolderOpen className="h-3.5 w-3.5" />
+            <span className="hidden lg:inline">Deck</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowShortcuts((v) => !v)}
+            className="rounded-lg border border-slate-700 bg-slate-900 p-1.5 text-slate-400 hover:text-white"
+            title="Manual Controls & Shortcuts"
+          >
+            <Keyboard className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowSidebar((v) => !v)}
+            className={`rounded-lg border px-2 py-1 text-xs ${
+              showSidebar
+                ? 'border-amber-500/50 bg-amber-500/15 text-amber-300'
+                : 'border-slate-700 bg-slate-900 text-slate-300'
+            }`}
+            title="Toggle Inspector & Log Sidebar"
+          >
+            <MessageSquare className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </header>
+
+      {/* Main Split: Playmats (Left/Center) + Inspector & Log (Right) */}
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+          {/* Opponents Area (1v1 top mat or 3-4p Commander Pod grid) */}
+          {opponents.length > 0 && (
+            <div
+              className={`grid shrink-0 gap-1.5 border-b border-slate-800/90 bg-slate-950/90 p-1.5 ${
+                expandedOppId
+                  ? 'h-[45%] grid-cols-1'
+                  : opponents.length === 1
+                    ? 'h-[36%] grid-cols-1'
+                    : opponents.length === 2
+                      ? 'h-[34%] grid-cols-2'
+                      : 'h-[34%] grid-cols-3'
+              }`}
+            >
+              {opponents
+                .filter((opp) => !expandedOppId || opp.id === expandedOppId)
+                .map((opp) => (
+                  <div
+                    key={opp.id}
+                    data-player-mat={opp.id}
+                    className="opponent-playmat-surface relative flex flex-col overflow-hidden rounded-xl border border-slate-800/90"
+                  >
+                    {/* Opponent HUD strip */}
+                    <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-slate-800/80 bg-slate-950/85 px-2.5 py-1 text-[11px] z-10">
+                      <div className="flex items-center gap-2">
+                        <span
+                          className="h-2.5 w-2.5 rounded-full"
+                          style={{ backgroundColor: opp.color }}
+                        />
+                        <span className="font-bold text-slate-100">{opp.name}</span>
+                        {!opp.connected && (
+                          <span className="rounded bg-red-950 px-1 text-[9px] text-red-300">
+                            Offline
+                          </span>
+                        )}
+                        {opp.monarch && (
+                          <Crown className="h-3.5 w-3.5 text-amber-400" />
+                        )}
+                        {opp.initiative && (
+                          <Flame className="h-3.5 w-3.5 text-purple-400" />
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <span className="rounded bg-slate-800 px-2 py-0.5 font-mono font-bold text-amber-300">
+                          ♥ {opp.life}
+                        </span>
+                        {opp.poison > 0 && (
+                          <span className="rounded bg-emerald-950 px-1.5 py-0.5 font-mono text-emerald-300">
+                            ☠ {opp.poison}
+                          </span>
+                        )}
+                        <span className="text-slate-400">Hand: {opp.hand.length}</span>
+                        <span className="text-slate-400">Lib: {opp.library.length}</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setZoneBrowser({
+                              playerId: opp.id,
+                              zone: 'graveyard',
+                              title: `${opp.name}'s Graveyard`,
+                            })
+                          }
+                          className="rounded bg-slate-800/80 px-1.5 py-0.5 text-slate-300 hover:bg-slate-700"
+                        >
+                          GY ({opp.graveyard.length})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setZoneBrowser({
+                              playerId: opp.id,
+                              zone: 'exile',
+                              title: `${opp.name}'s Exile`,
+                            })
+                          }
+                          className="rounded bg-slate-800/80 px-1.5 py-0.5 text-slate-300 hover:bg-slate-700"
+                        >
+                          Exile ({opp.exile.length})
+                        </button>
+                        {opp.command.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setZoneBrowser({
+                                playerId: opp.id,
+                                zone: 'command',
+                                title: `${opp.name}'s Command Zone`,
+                              })
+                            }
+                            className="rounded bg-amber-500/20 px-1.5 py-0.5 text-amber-300 hover:bg-amber-500/30"
+                          >
+                            Cmdr ({opp.command.length})
+                          </button>
+                        )}
+                        {opponents.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedOppId((cur) => (cur === opp.id ? null : opp.id))
+                            }
+                            className="rounded p-0.5 text-slate-400 hover:text-white"
+                            title="Expand / Collapse opponent playmat"
+                          >
+                            {expandedOppId === opp.id ? (
+                              <Minimize2 className="h-3.5 w-3.5" />
+                            ) : (
+                              <Maximize2 className="h-3.5 w-3.5" />
+                            )}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Opponent Battlefield Canvas */}
+                    <div className="relative flex-1 overflow-hidden">
+                      {opp.battlefield.map((inst) => (
+                        <BattlefieldCard
+                          key={inst.instanceId}
+                          instance={inst}
+                          isMine={false}
+                          selected={false}
+                          cardWidthPx={oppCardWidth}
+                          arrowMode={arrowMode}
+                          onHover={(card, flipped, hidden) =>
+                            setHovered({ card, flipped, hidden })
+                          }
+                          onSelect={() => {}}
+                          onClickTap={() => {}}
+                          onDragStart={() => {}}
+                          onContextMenu={(c, x, y) => setContextMenu({ instance: c, x, y })}
+                          onQuickCounter={() => {}}
+                          onQuickFlip={() => {}}
+                          onArrowPointerDown={handleArrowStart}
+                        />
+                      ))}
+
+                      {/* Show opponent's revealed top card or revealed hand snippet */}
+                      {opp.topCardRevealed && opp.library[0] && (
+                        <div
+                          onMouseEnter={() =>
+                            setHovered({ card: opp.library[0].card, flipped: false, hidden: false })
+                          }
+                          className="absolute right-2 bottom-2 flex items-center gap-1.5 rounded-lg border border-sky-400/50 bg-slate-950/90 p-1 text-[10px] text-sky-200 shadow-lg"
+                        >
+                          <img
+                            src={opp.library[0].card.imageUrl}
+                            alt={opp.library[0].card.name}
+                            className="h-10 w-7 rounded object-cover"
+                          />
+                          <span>Top: {opp.library[0].card.name}</span>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                ))}
+            </div>
+          )}
+
+          {/* Your Primary Playmat + Right-Edge Zone Stacks */}
+          <div className="relative flex min-h-0 flex-1 overflow-hidden">
+            {/* Your Freeform Battlefield Mat */}
+            <div
+              ref={myMatRef}
+              data-player-mat={myPlayer.id}
+              data-drop-zone="battlefield"
+              onPointerDown={handleMatPointerDown}
+              className="playmat-surface relative flex-1 overflow-hidden"
+            >
+              {/* Subtle Playmat Guide Hint when empty */}
+              {myPlayer.battlefield.length === 0 && (
+                <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center opacity-45">
+                  <p className="font-display text-lg tracking-widest text-amber-300/70">
+                    {myPlayer.deckName || 'YOUR PLAYMAT'}
+                  </p>
+                  <p className="mt-1 text-xs text-slate-400">
+                    Drag cards from your hand here · Click any permanent to Tap/Untap · Right-click for counters & zones
+                  </p>
+                </div>
+              )}
+
+              {/* Floating Batch Selection Toolbar */}
+              {selectedIds.length > 0 && (
+                <div
+                  onPointerDown={(e) => e.stopPropagation()}
+                  className="absolute top-2.5 left-1/2 z-30 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-amber-400/60 bg-slate-950/95 px-3 py-1.5 text-xs shadow-2xl"
+                >
+                  <span className="font-bold text-amber-300">{selectedIds.length} selected</span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onAction({ type: 'TAP_CARDS', instanceIds: selectedIds, tapped: true })
+                    }
+                    className="rounded-full bg-amber-500 px-2.5 py-0.5 text-[11px] font-bold text-slate-950 hover:bg-amber-400"
+                  >
+                    Tap
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onAction({ type: 'TAP_CARDS', instanceIds: selectedIds, tapped: false })
+                    }
+                    className="rounded-full bg-slate-800 px-2.5 py-0.5 text-[11px] font-semibold text-slate-200 hover:bg-slate-700"
+                  >
+                    Untap
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onAction({
+                        type: 'MOVE_CARDS_BATCH',
+                        instanceIds: selectedIds,
+                        toZone: 'graveyard',
+                      });
+                      setSelectedIds([]);
+                    }}
+                    className="rounded-full bg-slate-800 px-2.5 py-0.5 text-[11px] text-slate-300 hover:bg-slate-700"
+                  >
+                    → Graveyard
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onAction({
+                        type: 'MOVE_CARDS_BATCH',
+                        instanceIds: selectedIds,
+                        toZone: 'exile',
+                      });
+                      setSelectedIds([]);
+                    }}
+                    className="rounded-full bg-slate-800 px-2.5 py-0.5 text-[11px] text-slate-300 hover:bg-slate-700"
+                  >
+                    → Exile
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedIds([])}
+                    className="ml-1 text-slate-400 hover:text-white"
+                  >
+                    ✕
+                  </button>
+                </div>
+              )}
+
+              {/* Marquee Selection Box */}
+              {marquee && (
+                <div
+                  className="pointer-events-none absolute z-30 rounded border border-amber-400 bg-amber-400/15"
+                  style={{
+                    left: `${Math.min(marquee.x1, marquee.x2)}%`,
+                    top: `${Math.min(marquee.y1, marquee.y2)}%`,
+                    width: `${Math.abs(marquee.x2 - marquee.x1)}%`,
+                    height: `${Math.abs(marquee.y2 - marquee.y1)}%`,
+                  }}
+                />
+              )}
+
+              {/* Your Battlefield Cards */}
+              {myPlayer.battlefield.map((inst) => {
+                const isBeingDragged = dragVisual?.ids.includes(inst.instanceId);
+                const renderedInst = isBeingDragged
+                  ? {
+                      ...inst,
+                      x: inst.x + (dragVisual?.dxPct ?? 0),
+                      y: inst.y + (dragVisual?.dyPct ?? 0),
+                      zIndex: 999,
+                    }
+                  : inst;
+                return (
+                  <BattlefieldCard
+                    key={inst.instanceId}
+                    instance={renderedInst}
+                    isMine={true}
+                    selected={selectedIds.includes(inst.instanceId)}
+                    cardWidthPx={myCardWidth}
+                    arrowMode={arrowMode}
+                    onHover={(card, flipped, hidden) => setHovered({ card, flipped, hidden })}
+                    onSelect={(id, additive) =>
+                      setSelectedIds((prev) =>
+                        additive
+                          ? prev.includes(id)
+                            ? prev.filter((x) => x !== id)
+                            : [...prev, id]
+                          : [id]
+                      )
+                    }
+                    onClickTap={(id) =>
+                      onAction({ type: 'TAP_CARDS', instanceIds: [id] })
+                    }
+                    onDragStart={handleBattlefieldDragStart}
+                    onContextMenu={(c, x, y) => setContextMenu({ instance: c, x, y })}
+                    onQuickCounter={(id, label, delta) =>
+                      onAction({ type: 'UPDATE_COUNTER', instanceId: id, label, delta })
+                    }
+                    onQuickFlip={(id) => onAction({ type: 'FLIP_CARD', instanceId: id })}
+                    onArrowPointerDown={handleArrowStart}
+                  />
+                );
+              })}
+            </div>
+
+            {/* Right-Edge Zone Piles Dock (Library, Graveyard, Exile, Command Zone) */}
+            <div className="flex w-28 sm:w-32 shrink-0 flex-col gap-2 overflow-y-auto border-l border-slate-800/90 bg-slate-950/90 p-2">
+              {/* Command Zone */}
+              <div
+                data-drop-zone="command"
+                className={`rounded-xl border p-1.5 transition ${
+                  dragVisual?.overZone === 'command'
+                    ? 'border-amber-400 bg-amber-500/20'
+                    : 'border-amber-500/30 bg-slate-900/60'
+                }`}
+              >
+                <div className="mb-1 flex items-center justify-between text-[10px] font-bold text-amber-300">
+                  <span className="flex items-center gap-1">
+                    <Crown className="h-3 w-3" />
+                    Cmdr
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onAction({ type: 'UPDATE_PLAYER_STAT', stat: 'commanderTax', delta: 2 })
+                    }
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      onAction({ type: 'UPDATE_PLAYER_STAT', stat: 'commanderTax', delta: -2 });
+                    }}
+                    title="Commander Tax (click +2, right-click -2)"
+                    className="rounded bg-amber-500/20 px-1 text-[9px] text-amber-200 hover:bg-amber-500/40"
+                  >
+                    +{myPlayer.commanderTax}
+                  </button>
+                </div>
+                {myPlayer.command.length === 0 ? (
+                  <div className="py-2 text-center text-[10px] text-slate-500">Empty</div>
+                ) : (
+                  <div className="flex flex-col gap-1">
+                    {myPlayer.command.map((cmd) => (
+                      <div
+                        key={cmd.instanceId}
+                        onMouseEnter={() =>
+                          setHovered({ card: cmd.card, flipped: false, hidden: false })
+                        }
+                        onPointerDown={(e) => startZoneCardDrag(cmd, e)}
+                        onClick={() =>
+                          onAction({
+                            type: 'MOVE_CARD',
+                            instanceId: cmd.instanceId,
+                            toZone: 'battlefield',
+                          })
+                        }
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          setContextMenu({ instance: cmd, x: e.clientX, y: e.clientY });
+                        }}
+                        title="Click or drag to play Commander"
+                        className="cursor-pointer overflow-hidden rounded border border-amber-500/50 shadow hover:ring-1 hover:ring-amber-400"
+                      >
+                        <img
+                          src={cmd.card.imageUrl}
+                          alt={cmd.card.name}
+                          draggable={false}
+                          className="aspect-[63/88] w-full object-cover"
+                        />
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Library Stack */}
+              <div
+                data-drop-zone="library"
+                className={`rounded-xl border p-1.5 transition ${
+                  dragVisual?.overZone === 'library'
+                    ? 'border-amber-400 bg-amber-500/20'
+                    : 'border-slate-800 bg-slate-900/60'
+                }`}
+              >
+                <div className="mb-1 flex items-center justify-between text-[10px] font-bold text-slate-300">
+                  <span>Library</span>
+                  <span className="font-mono text-amber-300">{myPlayer.library.length}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onAction({ type: 'DRAW', count: 1 })}
+                  onMouseEnter={() => {
+                    if (myPlayer.topCardRevealed && myPlayer.library[0]) {
+                      setHovered({
+                        card: myPlayer.library[0].card,
+                        flipped: false,
+                        hidden: false,
+                      });
+                    }
+                  }}
+                  title="Click to Draw 1 (or press D)"
+                  className="relative block w-full overflow-hidden rounded-[6%] hover:ring-2 hover:ring-amber-400"
+                >
+                  {myPlayer.topCardRevealed && myPlayer.library[0] ? (
+                    <img
+                      src={myPlayer.library[0].card.imageUrl}
+                      alt={myPlayer.library[0].card.name}
+                      className="aspect-[63/88] w-full object-cover"
+                    />
+                  ) : (
+                    <CardBack
+                      className="aspect-[63/88] w-full"
+                      label={myPlayer.library.length > 0 ? 'Draw' : 'Empty'}
+                    />
+                  )}
+                </button>
+                <div className="mt-1.5 grid grid-cols-2 gap-1 text-[10px]">
+                  <button
+                    type="button"
+                    onClick={() => onAction({ type: 'SHUFFLE_LIBRARY' })}
+                    className="flex items-center justify-center gap-0.5 rounded bg-slate-800 py-1 text-slate-200 hover:bg-slate-700"
+                    title="Shuffle Library (S)"
+                  >
+                    <Shuffle className="h-2.5 w-2.5" />
+                    Shuf
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setScryCount(3)}
+                    disabled={myPlayer.library.length === 0}
+                    className="rounded bg-slate-800 py-1 text-slate-200 hover:bg-slate-700 disabled:opacity-40"
+                    title="Scry / Peek top 3 cards"
+                  >
+                    Scry 3
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setZoneBrowser({
+                        playerId: myPlayer.id,
+                        zone: 'library',
+                        title: 'Search Library (Private)',
+                      })
+                    }
+                    className="flex items-center justify-center gap-0.5 rounded bg-slate-800 py-1 text-slate-200 hover:bg-slate-700"
+                    title="Search entire library"
+                  >
+                    <Search className="h-2.5 w-2.5" />
+                    Find
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onAction({ type: 'MILL', count: 1 })}
+                    className="rounded bg-slate-800 py-1 text-slate-200 hover:bg-slate-700"
+                    title="Mill top card to graveyard"
+                  >
+                    Mill 1
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onAction({ type: 'EXILE_TOP', count: 1 })}
+                    className="rounded bg-slate-800 py-1 text-slate-300 hover:bg-slate-700"
+                    title="Exile top card (impulse draw)"
+                  >
+                    Exile 1
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onAction({ type: 'TOGGLE_TOP_REVEALED' })}
+                    className={`rounded py-1 ${
+                      myPlayer.topCardRevealed
+                        ? 'bg-sky-500 text-slate-950 font-bold'
+                        : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                    }`}
+                    title="Toggle play with top card revealed"
+                  >
+                    {myPlayer.topCardRevealed ? 'Top On' : 'Top Off'}
+                  </button>
+                </div>
+              </div>
+
+              {/* Graveyard Pile */}
+              <div
+                data-drop-zone="graveyard"
+                onClick={() =>
+                  setZoneBrowser({
+                    playerId: myPlayer.id,
+                    zone: 'graveyard',
+                    title: 'Your Graveyard',
+                  })
+                }
+                className={`cursor-pointer rounded-xl border p-1.5 transition ${
+                  dragVisual?.overZone === 'graveyard'
+                    ? 'border-amber-400 bg-amber-500/20'
+                    : 'border-slate-800 bg-slate-900/60 hover:border-slate-600'
+                }`}
+              >
+                <div className="mb-1 flex items-center justify-between text-[10px] font-bold text-slate-300">
+                  <span>Graveyard</span>
+                  <span className="font-mono text-slate-400">{myPlayer.graveyard.length}</span>
+                </div>
+                {myPlayer.graveyard[0] ? (
+                  <img
+                    src={myPlayer.graveyard[0].card.imageUrl}
+                    alt={myPlayer.graveyard[0].card.name}
+                    onMouseEnter={() =>
+                      setHovered({
+                        card: myPlayer.graveyard[0].card,
+                        flipped: false,
+                        hidden: false,
+                      })
+                    }
+                    className="aspect-[63/88] w-full rounded-[5%] object-cover opacity-85"
+                  />
+                ) : (
+                  <div className="flex aspect-[63/50] items-center justify-center rounded border border-dashed border-slate-800 text-[10px] text-slate-600">
+                    Drop here
+                  </div>
+                )}
+              </div>
+
+              {/* Exile Pile */}
+              <div
+                data-drop-zone="exile"
+                onClick={() =>
+                  setZoneBrowser({
+                    playerId: myPlayer.id,
+                    zone: 'exile',
+                    title: 'Your Exile',
+                  })
+                }
+                className={`cursor-pointer rounded-xl border p-1.5 transition ${
+                  dragVisual?.overZone === 'exile'
+                    ? 'border-amber-400 bg-amber-500/20'
+                    : 'border-slate-800 bg-slate-900/60 hover:border-slate-600'
+                }`}
+              >
+                <div className="mb-1 flex items-center justify-between text-[10px] font-bold text-slate-300">
+                  <span>Exile</span>
+                  <span className="font-mono text-slate-400">{myPlayer.exile.length}</span>
+                </div>
+                {myPlayer.exile[0] ? (
+                  <img
+                    src={myPlayer.exile[0].card.imageUrl}
+                    alt={myPlayer.exile[0].card.name}
+                    onMouseEnter={() =>
+                      setHovered({
+                        card: myPlayer.exile[0].card,
+                        flipped: false,
+                        hidden: false,
+                      })
+                    }
+                    className="aspect-[63/88] w-full rounded-[5%] object-cover opacity-80"
+                  />
+                ) : (
+                  <div className="flex aspect-[63/50] items-center justify-center rounded border border-dashed border-slate-800 text-[10px] text-slate-600">
+                    Drop here
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Bottom Dock: Life / Mana Pool / Turn Shortcuts + Private Hand */}
+          <div className="flex h-40 sm:h-44 shrink-0 border-t border-slate-800/90 bg-slate-950/95">
+            {/* Left Player Control Cluster */}
+            <div className="flex w-64 sm:w-72 shrink-0 flex-col justify-between border-r border-slate-800/90 p-2.5">
+              {/* Life Total & Badges */}
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onAction({ type: 'UPDATE_PLAYER_STAT', stat: 'life', delta: -5 })
+                    }
+                    className="rounded bg-red-950/70 px-1.5 py-1 text-[11px] font-bold text-red-300 hover:bg-red-900"
+                  >
+                    -5
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onAction({ type: 'UPDATE_PLAYER_STAT', stat: 'life', delta: -1 })
+                    }
+                    className="rounded bg-slate-800 px-2 py-1 text-xs font-bold text-slate-200 hover:bg-slate-700"
+                  >
+                    -1
+                  </button>
+                  <div className="min-w-[44px] text-center font-mono text-2xl font-extrabold text-amber-300">
+                    {myPlayer.life}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onAction({ type: 'UPDATE_PLAYER_STAT', stat: 'life', delta: 1 })
+                    }
+                    className="rounded bg-slate-800 px-2 py-1 text-xs font-bold text-slate-200 hover:bg-slate-700"
+                  >
+                    +1
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onAction({ type: 'UPDATE_PLAYER_STAT', stat: 'life', delta: 5 })
+                    }
+                    className="rounded bg-emerald-950/70 px-1.5 py-1 text-[11px] font-bold text-emerald-300 hover:bg-emerald-900"
+                  >
+                    +5
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setShowCounters(true)}
+                  className="flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] font-semibold text-slate-200 hover:border-amber-400"
+                  title="Poison, Energy, Monarch & Commander Damage"
+                >
+                  <Shield className="h-3.5 w-3.5 text-amber-400" />
+                  Stats
+                </button>
+              </div>
+
+              {/* Floating Mana Pool Tracker */}
+              <div className="flex items-center justify-between gap-1">
+                <div className="flex items-center gap-1">
+                  {MANA_KEYS.map(({ key, bg, label }) => (
+                    <button
+                      key={key}
+                      type="button"
+                      title={`${label} mana (left-click +1, right-click -1)`}
+                      onClick={() =>
+                        onAction({ type: 'UPDATE_MANA_POOL', color: key, delta: 1 })
+                      }
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        onAction({ type: 'UPDATE_MANA_POOL', color: key, delta: -1 });
+                      }}
+                      className={`relative flex h-6 w-6 items-center justify-center rounded-full text-[11px] font-extrabold shadow transition hover:scale-105 ${bg}`}
+                    >
+                      {myPlayer.manaPool[key] > 0 ? myPlayer.manaPool[key] : label}
+                    </button>
+                  ))}
+                </div>
+                {Object.values(myPlayer.manaPool).some((v) => v > 0) && (
+                  <button
+                    type="button"
+                    onClick={() => onAction({ type: 'UPDATE_MANA_POOL', clear: true })}
+                    className="text-[10px] text-slate-400 hover:text-amber-300"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+
+              {/* Quick Start-of-Turn & Utility Row */}
+              <div className="grid grid-cols-2 gap-1.5 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => onAction({ type: 'UNTAP_ALL', alsoDraw: true })}
+                  className="flex items-center justify-center gap-1 rounded-lg bg-amber-500 py-1.5 font-bold text-slate-950 hover:bg-amber-400"
+                  title="Untap all permanents and draw 1"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  Untap & Draw
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onAction({ type: 'UNTAP_ALL' })}
+                  className="rounded-lg border border-slate-700 bg-slate-900 py-1.5 font-semibold text-slate-200 hover:bg-slate-800"
+                >
+                  Untap All (U)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onAction({ type: 'MULLIGAN', drawCount: 7 })}
+                  className="rounded-lg border border-slate-700 bg-slate-900 py-1 font-medium text-slate-300 hover:bg-slate-800"
+                >
+                  Mulligan 7
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (window.confirm('Reset your board and shuffle your deck?')) {
+                      onAction({ type: 'RESET_PLAYER_BOARD' });
+                    }
+                  }}
+                  className="rounded-lg border border-slate-800 bg-slate-900 py-1 font-medium text-slate-400 hover:bg-red-950/50 hover:text-red-300"
+                >
+                  Reset Board
+                </button>
+              </div>
+            </div>
+
+            {/* Private Hand Area */}
+            <div
+              data-drop-zone="hand"
+              className="flex min-w-0 flex-1 flex-col overflow-hidden p-2"
+            >
+              <div className="mb-1 flex items-center justify-between text-[11px]">
+                <div className="flex items-center gap-2">
+                  <span className="font-bold text-slate-200">
+                    Hand ({myPlayer.hand.length})
+                  </span>
+                  <span className="hidden sm:inline text-[10px] text-slate-500">
+                    Drag onto playmat to play · Hold Shift while dragging for Face-Down · Right-click for menu
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => onAction({ type: 'DRAW', count: 1 })}
+                    className="rounded bg-slate-800 px-2 py-0.5 text-[10px] font-semibold text-amber-300 hover:bg-slate-700"
+                  >
+                    + Draw (D)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onAction({ type: 'TOGGLE_HAND_REVEALED' })}
+                    className={`flex items-center gap-1 rounded px-2 py-0.5 text-[10px] font-semibold ${
+                      myPlayer.handRevealed
+                        ? 'bg-amber-500 text-slate-950'
+                        : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                    }`}
+                  >
+                    {myPlayer.handRevealed ? (
+                      <>
+                        <Eye className="h-3 w-3" /> Hand Revealed
+                      </>
+                    ) : (
+                      <>
+                        <EyeOff className="h-3 w-3" /> Private
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex flex-1 items-center gap-1.5 overflow-x-auto pb-1">
+                {myPlayer.hand.length === 0 ? (
+                  <div className="flex w-full items-center justify-center text-xs text-slate-600">
+                    Hand is empty — click Library or press <kbd className="mx-1 rounded bg-slate-800 px-1.5 py-0.5 text-slate-300">D</kbd> to draw
+                  </div>
+                ) : (
+                  myPlayer.hand.map((card) => (
+                    <div
+                      key={card.instanceId}
+                      onMouseEnter={() =>
+                        setHovered({ card: card.card, flipped: false, hidden: false })
+                      }
+                      onPointerDown={(e) => startZoneCardDrag(card, e)}
+                      onDoubleClick={() =>
+                        onAction({
+                          type: 'MOVE_CARD',
+                          instanceId: card.instanceId,
+                          toZone: 'battlefield',
+                        })
+                      }
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        setContextMenu({ instance: card, x: e.clientX, y: e.clientY });
+                      }}
+                      className="group relative h-full shrink-0 cursor-grab transition-transform hover:-translate-y-1.5 active:cursor-grabbing"
+                      style={{ aspectRatio: '63 / 88' }}
+                    >
+                      <img
+                        src={card.card.imageUrl}
+                        alt={card.card.name}
+                        draggable={false}
+                        className={`h-full w-full rounded-[6%] object-cover shadow-lg ring-1 ${
+                          card.revealedToAll ? 'ring-amber-400' : 'ring-slate-700'
+                        }`}
+                      />
+                      {card.revealedToAll && (
+                        <span className="absolute top-1 left-1 rounded bg-amber-500 px-1 text-[8px] font-bold text-slate-950">
+                          Shown
+                        </span>
+                      )}
+                      <div className="absolute inset-x-1 bottom-1 flex justify-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+                        <button
+                          type="button"
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onAction({
+                              type: 'MOVE_CARD',
+                              instanceId: card.instanceId,
+                              toZone: 'battlefield',
+                            });
+                          }}
+                          className="rounded bg-emerald-500 px-1.5 py-0.5 text-[9px] font-bold text-slate-950 shadow hover:bg-emerald-400"
+                        >
+                          Play
+                        </button>
+                        <button
+                          type="button"
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onAction({
+                              type: 'MOVE_CARD',
+                              instanceId: card.instanceId,
+                              toZone: 'graveyard',
+                            });
+                          }}
+                          className="rounded bg-slate-950/90 px-1.5 py-0.5 text-[9px] font-semibold text-red-300 shadow hover:bg-red-950"
+                        >
+                          Disc
+                        </button>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Collapsible Right Sidebar: Card Zoom Inspector + Action Log / Chat */}
+        {showSidebar && (
+          <aside className="hidden md:flex w-72 xl:w-80 shrink-0 flex-col border-l border-slate-800/90 bg-slate-950/95">
+            {/* Inspector */}
+            <div className="border-b border-slate-800 p-3">
+              <CardPreviewPane
+                card={hovered.card}
+                initialFlipped={hovered.flipped}
+                hidden={hovered.hidden}
+              />
+            </div>
+
+            {/* Action Log & Table Chat */}
+            <div className="flex min-h-0 flex-1 flex-col">
+              <div className="flex items-center justify-between border-b border-slate-800/80 px-3 py-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                <span className="flex items-center gap-1.5">
+                  <BookOpen className="h-3.5 w-3.5 text-amber-400" />
+                  Table Log & Chat
+                </span>
+                <span className="text-[10px] font-normal text-slate-500">
+                  {roomState.log.length}
+                </span>
+              </div>
+
+              <div className="flex-1 space-y-1.5 overflow-y-auto p-2.5 text-[11px]">
+                {roomState.log.slice(-60).map((entry) => (
+                  <div
+                    key={entry.id}
+                    className={`rounded-lg px-2 py-1 leading-snug ${
+                      entry.kind === 'dice'
+                        ? 'border border-amber-500/30 bg-amber-500/10 text-amber-200'
+                        : entry.kind === 'chat'
+                          ? 'bg-slate-800/80 text-slate-100'
+                          : entry.kind === 'system'
+                            ? 'text-sky-300/90'
+                            : 'text-slate-400'
+                    }`}
+                  >
+                    {entry.playerName && (
+                      <span className="font-bold text-slate-200">{entry.playerName} </span>
+                    )}
+                    <span>{entry.message}</span>
+                  </div>
+                ))}
+              </div>
+
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!chatText.trim()) return;
+                  onAction({ type: 'CHAT', text: chatText });
+                  setChatText('');
+                }}
+                className="flex gap-1.5 border-t border-slate-800 p-2"
+              >
+                <input
+                  type="text"
+                  value={chatText}
+                  onChange={(e) => setChatText(e.target.value)}
+                  placeholder="Chat or declare trigger..."
+                  className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:border-amber-500 focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  className="rounded-lg bg-amber-500 px-2.5 text-slate-950 hover:bg-amber-400"
+                >
+                  <Send className="h-3.5 w-3.5" />
+                </button>
+              </form>
+            </div>
+          </aside>
+        )}
+      </div>
+
+      {/* Live Targeting Arrows SVG Overlay */}
+      {(renderedArrows.length > 0 || arrowDraft) && (
+        <svg className="pointer-events-none absolute inset-0 z-40 h-full w-full overflow-visible">
+          <defs>
+            <marker
+              id="arrowhead"
+              markerWidth="10"
+              markerHeight="7"
+              refX="8"
+              refY="3.5"
+              orient="auto"
+            >
+              <polygon points="0 0, 10 3.5, 0 7" fill="#f59e0b" />
+            </marker>
+          </defs>
+          {renderedArrows.map((a) => (
+            <line
+              key={a.id}
+              x1={a.x1}
+              y1={a.y1}
+              x2={a.x2}
+              y2={a.y2}
+              stroke={a.color || '#f59e0b'}
+              strokeWidth="3.5"
+              strokeDasharray="8 6"
+              markerEnd="url(#arrowhead)"
+              className="animate-arrow-dash drop-shadow-[0_0_6px_rgba(245,158,11,0.7)]"
+            />
+          ))}
+          {arrowDraft && (
+            <line
+              x1={arrowDraft.startX}
+              y1={arrowDraft.startY}
+              x2={arrowDraft.curX}
+              y2={arrowDraft.curY}
+              stroke="#fbbf24"
+              strokeWidth="3.5"
+              strokeDasharray="6 4"
+              markerEnd="url(#arrowhead)"
+            />
+          )}
+        </svg>
+      )}
+
+      {/* Floating Ghost Card While Dragging from Hand / Command Zone */}
+      {handDrag && (
+        <div
+          className="pointer-events-none fixed z-50 w-24 -translate-x-1/2 -translate-y-1/2 opacity-90 shadow-2xl"
+          style={{ left: handDrag.clientX, top: handDrag.clientY }}
+        >
+          {handDrag.shiftKey ? (
+            <CardBack className="aspect-[63/88] w-full" label="Face-Down" />
+          ) : (
+            <img
+              src={handDrag.card.card.imageUrl}
+              alt={handDrag.card.card.name}
+              className="aspect-[63/88] w-full rounded-[6%] object-cover ring-2 ring-amber-400"
+            />
+          )}
+        </div>
+      )}
+
+      {/* Context Menu */}
+      {contextMenu && (
+        <CardContextMenu
+          instance={contextMenu.instance}
+          x={contextMenu.x}
+          y={contextMenu.y}
+          players={roomState.players}
+          myPlayerId={myPlayer.id}
+          onAction={onAction}
+          onClose={() => setContextMenu(null)}
+        />
+      )}
+
+      {/* Modals */}
+      {showTokens && (
+        <TokenModal
+          player={myPlayer}
+          onSpawn={(card, count) => onAction({ type: 'SPAWN_TOKEN', card, count })}
+          onClose={() => setShowTokens(false)}
+        />
+      )}
+
+      {showDice && (
+        <DiceModal onAction={onAction} onClose={() => setShowDice(false)} />
+      )}
+
+      {showCounters && (
+        <CountersModal
+          players={roomState.players}
+          myPlayer={myPlayer}
+          onAction={onAction}
+          onClose={() => setShowCounters(false)}
+        />
+      )}
+
+      {showLoadDeck && (
+        <LoadDeckModal
+          decks={savedDecks}
+          onSelect={(deck, resetLife) => onAction({ type: 'LOAD_DECK', deck, resetLife })}
+          onClose={() => setShowLoadDeck(false)}
+        />
+      )}
+
+      {scryCount !== null && (
+        <ScryPeekModal
+          cards={myPlayer.library.slice(0, scryCount)}
+          onApply={(dispositions) =>
+            onAction({
+              type: 'REORDER_TOP_LIBRARY',
+              peekCount: scryCount,
+              dispositions,
+            })
+          }
+          onClose={() => setScryCount(null)}
+        />
+      )}
+
+      {zoneBrowser && (
+        <ZoneBrowserModal
+          title={zoneBrowser.title}
+          zone={zoneBrowser.zone}
+          cards={browserCards}
+          canAct={zoneBrowser.playerId === myPlayer.id}
+          onAction={onAction}
+          onHoverCard={(card) => setHovered({ card, flipped: false, hidden: false })}
+          onClose={() => setZoneBrowser(null)}
+        />
+      )}
+
+      {showShortcuts && (
+        <div
+          onClick={() => setShowShortcuts(false)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-2xl border border-slate-700 bg-slate-950 p-5 text-xs shadow-2xl space-y-3"
+          >
+            <h3 className="text-sm font-bold text-amber-300 flex items-center gap-2">
+              <Keyboard className="h-4 w-4" />
+              Manual Tabletop Controls & Shortcuts
+            </h3>
+            <ul className="space-y-1.5 text-slate-300">
+              <li><strong className="text-white">Click permanent</strong> — Tap / Untap immediately</li>
+              <li><strong className="text-white">Drag permanent</strong> — Reposition freely or drop into Graveyard / Exile / Library / Command Zone</li>
+              <li><strong className="text-white">Drag on empty playmat</strong> — Multi-select box (tap or move many cards at once)</li>
+              <li><strong className="text-white">Right-click any card</strong> — Counters (+1/+1, Loyalty, Custom), Transform, Face-Down, Clone, Give Control, Zones</li>
+              <li><strong className="text-white">Shift + Drag from Hand</strong> — Play card Face-Down (Morph / Cloak)</li>
+              <li><strong className="text-white">Alt + Drag any card</strong> — Draw glowing targeting/attack arrow</li>
+              <li><strong className="text-white">D / U / S</strong> — Draw 1 · Untap All · Shuffle Library</li>
+              <li><strong className="text-white">T / F / M</strong> — Tap · Flip/Transform · Morph selected card(s)</li>
+            </ul>
+            <button
+              type="button"
+              onClick={() => setShowShortcuts(false)}
+              className="w-full rounded-lg bg-amber-500 py-2 font-bold text-slate-950"
+            >
+              Got it
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
