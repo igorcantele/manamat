@@ -31,6 +31,8 @@ import {
   Package,
   Link2,
   Users,
+  X,
+  MoreHorizontal,
 } from 'lucide-react';
 import {
   PHASES,
@@ -125,16 +127,33 @@ export const TabletopView: React.FC<TabletopViewProps> = ({
     title: string;
   } | null>(null);
   const [expandedOppId, setExpandedOppId] = useState<string | null>(null);
-  const [showSidebar, setShowSidebar] = useState(true);
+  const [isMobile, setIsMobile] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 768 : false
+  );
+  const [showSidebar, setShowSidebar] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
+  );
   const [sidebarWidth, setSidebarWidth] = useState(330);
   const [inspectorHeight, setInspectorHeight] = useState(270);
   const [inspectorCollapsed, setInspectorCollapsed] = useState(false);
   const [chatOnlyFilter, setChatOnlyFilter] = useState(false);
   const [chatFloating, setChatFloating] = useState(false);
   const [floatBox, setFloatBox] = useState({ x: 40, y: 80, w: 380, h: 420 });
+  const [mobileLibMenuOpen, setMobileLibMenuOpen] = useState(false);
+  const [mobileManaOpen, setMobileManaOpen] = useState(false);
+  const [fullInspect, setFullInspect] = useState<{
+    card: CardDefinition;
+    flipped: boolean;
+  } | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
   const [chatText, setChatText] = useState('');
   const logEndRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const onResize = () => setIsMobile(window.innerWidth < 768);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
 
   // Target Arrow Drawing Mode
   const [arrowMode, setArrowMode] = useState(false);
@@ -694,8 +713,15 @@ export const TabletopView: React.FC<TabletopViewProps> = ({
   );
 
   const activeTurnPlayer = roomState.players.find((p) => p.id === roomState.activePlayerId);
-  const myCardWidth = opponents.length > 0 ? 88 : 104;
-  const oppCardWidth = opponents.length >= 2 && !expandedOppId ? 62 : 78;
+  const myCardWidth = isMobile ? 64 : opponents.length > 0 ? 88 : 104;
+  const oppCardWidth = isMobile
+    ? 52
+    : opponents.length >= 2 && !expandedOppId
+      ? 62
+      : 78;
+
+  // On mobile with 2+ opponents, default focus to first opponent unless user tapped All
+  const effectiveExpandedOppId = expandedOppId;
 
   const browserPlayer = zoneBrowser
     ? roomState.players.find((p) => p.id === zoneBrowser.playerId)
@@ -706,11 +732,11 @@ export const TabletopView: React.FC<TabletopViewProps> = ({
   return (
     <div
       ref={tableContainerRef}
-      className="relative flex h-screen w-screen flex-col overflow-hidden bg-[#090d14] select-none"
+      className="relative flex h-[100dvh] w-screen flex-col overflow-hidden bg-[#090d14] select-none"
     >
-      {/* Top Tabletop Control Bar */}
-      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/90 bg-slate-950/95 px-3 py-1.5 z-30">
-        <div className="flex items-center gap-2.5">
+      {/* Top Tabletop Control Bar (horizontally scrollable on small phones) */}
+      <header className="flex items-center justify-between gap-2 overflow-x-auto no-scrollbar border-b border-slate-800/90 bg-slate-950/95 px-2.5 sm:px-3 py-1.5 z-30 shrink-0">
+        <div className="flex shrink-0 items-center gap-2">
           <button
             type="button"
             onClick={onExit}
@@ -794,10 +820,23 @@ export const TabletopView: React.FC<TabletopViewProps> = ({
               <ChevronRight className="h-3 w-3" />
             </button>
           </div>
+
+          {/* Compact Mobile Turn + Pass Pill */}
+          <button
+            type="button"
+            onClick={() => onAction({ type: 'PASS_TURN' })}
+            className="flex md:hidden shrink-0 items-center gap-1 rounded-lg border border-slate-800 bg-slate-900 px-2 py-1 text-[11px] font-semibold text-amber-300"
+            title="Pass Turn"
+          >
+            <span>T{roomState.turnNumber}</span>
+            <span>·</span>
+            <span>Pass</span>
+            <ChevronRight className="h-3 w-3" />
+          </button>
         </div>
 
         {/* Utility Items Toolbar */}
-        <div className="flex items-center gap-1.5">
+        <div className="flex shrink-0 items-center gap-1.5">
           <button
             type="button"
             onClick={() => setShowTokens(true)}
@@ -942,15 +981,15 @@ export const TabletopView: React.FC<TabletopViewProps> = ({
 
               <div
                 className={`grid gap-1.5 p-1.5 ${
-                  expandedOppId
-                    ? 'h-[44vh] grid-cols-1'
+                  effectiveExpandedOppId
+                    ? 'h-[28dvh] md:h-[44vh] grid-cols-1'
                     : opponents.length === 1
-                      ? 'h-[35vh] grid-cols-1'
+                      ? 'h-[24dvh] md:h-[35vh] grid-cols-1'
                       : opponents.length === 2
-                        ? 'h-[33vh] grid-cols-2'
+                        ? 'h-[25dvh] md:h-[33vh] grid-cols-2'
                         : opponents.length === 3
-                          ? 'h-[33vh] grid-cols-3'
-                          : 'h-[40vh] grid-cols-2 lg:grid-cols-3 overflow-y-auto'
+                          ? 'h-[26dvh] md:h-[33vh] grid-cols-2 md:grid-cols-3 overflow-y-auto'
+                          : 'h-[28dvh] md:h-[40vh] grid-cols-2 lg:grid-cols-3 overflow-y-auto'
                 }`}
               >
               {opponents
@@ -1332,8 +1371,8 @@ export const TabletopView: React.FC<TabletopViewProps> = ({
               })}
             </div>
 
-            {/* Right-Edge Zone Piles Dock (Library, Graveyard, Exile, Command Zone) */}
-            <div className="flex w-28 sm:w-32 shrink-0 flex-col gap-2 overflow-y-auto border-l border-slate-800/90 bg-slate-950/90 p-2">
+            {/* Desktop Right-Edge Zone Piles Dock (Library, Graveyard, Exile, Command Zone) */}
+            <div className="hidden md:flex w-28 lg:w-32 shrink-0 flex-col gap-2 overflow-y-auto border-l border-slate-800/90 bg-slate-950/90 p-2">
               {/* Command Zone */}
               <div
                 data-drop-zone="command"
@@ -1588,10 +1627,283 @@ export const TabletopView: React.FC<TabletopViewProps> = ({
             </div>
           </div>
 
-          {/* Bottom Dock: Life / Mana Pool / Turn Shortcuts + Private Hand */}
-          <div className="flex h-40 sm:h-44 shrink-0 border-t border-slate-800/90 bg-slate-950/95">
-            {/* Left Player Control Cluster */}
-            <div className="flex w-64 sm:w-72 shrink-0 flex-col justify-between border-r border-slate-800/90 p-2.5">
+          {/* Mobile Compact Horizontal Zone Bar (gives Battlefield 100% full width on phones!) */}
+          <div className="flex md:hidden items-center justify-between gap-1.5 overflow-x-auto no-scrollbar border-t border-slate-800/90 bg-slate-950/95 px-2 py-1.5 text-[11px] shrink-0">
+            <button
+              type="button"
+              data-drop-zone="library"
+              onClick={() => onAction({ type: 'DRAW', count: 1 })}
+              className="flex shrink-0 items-center gap-1 rounded-lg bg-amber-500 px-2.5 py-1.5 font-bold text-slate-950"
+            >
+              Draw ({myPlayer.library.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setMobileLibMenuOpen((v) => !v)}
+              className={`flex shrink-0 items-center gap-1 rounded-lg border px-2 py-1.5 font-semibold ${
+                mobileLibMenuOpen
+                  ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                  : 'border-slate-700 bg-slate-900 text-slate-200'
+              }`}
+            >
+              <MoreHorizontal className="h-3.5 w-3.5" />
+              Lib Tools
+            </button>
+            {myPlayer.command.length > 0 && (
+              <button
+                type="button"
+                data-drop-zone="command"
+                onClick={() => {
+                  const cmd = myPlayer.command[0];
+                  if (myPlayer.command.length === 1 && cmd) {
+                    setContextMenu({ instance: cmd, x: 20, y: 200 });
+                  } else {
+                    setZoneBrowser({
+                      playerId: myPlayer.id,
+                      zone: 'command',
+                      title: 'Command Zone',
+                    });
+                  }
+                }}
+                className="flex shrink-0 items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/15 px-2 py-1.5 font-bold text-amber-300"
+              >
+                <Crown className="h-3 w-3" />
+                Cmdr ({myPlayer.command.length})
+              </button>
+            )}
+            <button
+              type="button"
+              data-drop-zone="graveyard"
+              onClick={() =>
+                setZoneBrowser({
+                  playerId: myPlayer.id,
+                  zone: 'graveyard',
+                  title: 'Your Graveyard',
+                })
+              }
+              className={`shrink-0 rounded-lg border px-2.5 py-1.5 font-semibold ${
+                dragVisual?.overZone === 'graveyard'
+                  ? 'border-amber-400 bg-amber-500/30 text-amber-100'
+                  : 'border-slate-700 bg-slate-900 text-slate-200'
+              }`}
+            >
+              GY ({myPlayer.graveyard.length})
+            </button>
+            <button
+              type="button"
+              data-drop-zone="exile"
+              onClick={() =>
+                setZoneBrowser({
+                  playerId: myPlayer.id,
+                  zone: 'exile',
+                  title: 'Your Exile',
+                })
+              }
+              className={`shrink-0 rounded-lg border px-2.5 py-1.5 font-semibold ${
+                dragVisual?.overZone === 'exile'
+                  ? 'border-amber-400 bg-amber-500/30 text-amber-100'
+                  : 'border-slate-700 bg-slate-900 text-slate-200'
+              }`}
+            >
+              Exile ({myPlayer.exile.length})
+            </button>
+          </div>
+
+          {/* Mobile Expandable Library Tools Drawer */}
+          {mobileLibMenuOpen && (
+            <div className="flex md:hidden flex-wrap items-center gap-1.5 border-t border-slate-800 bg-slate-900 px-2.5 py-2 text-[11px] shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  onAction({ type: 'SHUFFLE_LIBRARY' });
+                  setMobileLibMenuOpen(false);
+                }}
+                className="flex items-center gap-1 rounded-lg bg-slate-800 px-2.5 py-1.5 font-semibold text-slate-200"
+              >
+                <Shuffle className="h-3 w-3" /> Shuffle
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setScryCount(3);
+                  setMobileLibMenuOpen(false);
+                }}
+                disabled={myPlayer.library.length === 0}
+                className="rounded-lg bg-slate-800 px-2.5 py-1.5 font-semibold text-slate-200 disabled:opacity-40"
+              >
+                Scry 3
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setZoneBrowser({
+                    playerId: myPlayer.id,
+                    zone: 'library',
+                    title: 'Search Library (Private)',
+                  });
+                  setMobileLibMenuOpen(false);
+                }}
+                className="flex items-center gap-1 rounded-lg bg-slate-800 px-2.5 py-1.5 font-semibold text-slate-200"
+              >
+                <Search className="h-3 w-3" /> Search
+              </button>
+              <button
+                type="button"
+                onClick={() => onAction({ type: 'MILL', count: 1 })}
+                className="rounded-lg bg-slate-800 px-2.5 py-1.5 text-slate-200"
+              >
+                Mill 1
+              </button>
+              <button
+                type="button"
+                onClick={() => onAction({ type: 'EXILE_TOP', count: 1 })}
+                className="rounded-lg bg-slate-800 px-2.5 py-1.5 text-slate-200"
+              >
+                Exile Top
+              </button>
+              <button
+                type="button"
+                onClick={() => onAction({ type: 'TOGGLE_TOP_REVEALED' })}
+                className={`rounded-lg px-2.5 py-1.5 font-semibold ${
+                  myPlayer.topCardRevealed
+                    ? 'bg-sky-500 text-slate-950'
+                    : 'bg-slate-800 text-slate-200'
+                }`}
+              >
+                {myPlayer.topCardRevealed ? 'Top Revealed' : 'Reveal Top'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onAction({ type: 'MULLIGAN', drawCount: 7 });
+                  setMobileLibMenuOpen(false);
+                }}
+                className="rounded-lg bg-slate-800 px-2.5 py-1.5 text-amber-300"
+              >
+                Mulligan 7
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (window.confirm('Reset your board and shuffle your deck?')) {
+                    onAction({ type: 'RESET_PLAYER_BOARD' });
+                    setMobileLibMenuOpen(false);
+                  }
+                }}
+                className="rounded-lg bg-red-950/60 px-2.5 py-1.5 text-red-300"
+              >
+                Reset
+              </button>
+            </div>
+          )}
+
+          {/* Mobile Compact Life + Untap + Mana Strip */}
+          <div className="flex md:hidden flex-col border-t border-slate-800/90 bg-slate-950/95 shrink-0">
+            <div className="flex items-center justify-between gap-1.5 px-2 py-1.5">
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() =>
+                    onAction({ type: 'UPDATE_PLAYER_STAT', stat: 'life', delta: -5 })
+                  }
+                  className="rounded bg-red-950/70 px-1.5 py-1 text-[11px] font-bold text-red-300"
+                >
+                  -5
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onAction({ type: 'UPDATE_PLAYER_STAT', stat: 'life', delta: -1 })
+                  }
+                  className="rounded bg-slate-800 px-2 py-1 text-xs font-bold text-slate-200"
+                >
+                  -1
+                </button>
+                <span className="min-w-[36px] text-center font-mono text-lg font-extrabold text-amber-300">
+                  {myPlayer.life}
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onAction({ type: 'UPDATE_PLAYER_STAT', stat: 'life', delta: 1 })
+                  }
+                  className="rounded bg-slate-800 px-2 py-1 text-xs font-bold text-slate-200"
+                >
+                  +1
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onAction({ type: 'UPDATE_PLAYER_STAT', stat: 'life', delta: 5 })
+                  }
+                  className="rounded bg-emerald-950/70 px-1.5 py-1 text-[11px] font-bold text-emerald-300"
+                >
+                  +5
+                </button>
+              </div>
+
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => onAction({ type: 'UNTAP_ALL', alsoDraw: true })}
+                  className="flex items-center gap-1 rounded-lg bg-amber-500 px-2 py-1 text-[11px] font-bold text-slate-950"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  Untap
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMobileManaOpen((v) => !v)}
+                  className={`rounded-lg border px-2 py-1 text-[11px] font-semibold ${
+                    mobileManaOpen
+                      ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                      : 'border-slate-700 bg-slate-900 text-slate-200'
+                  }`}
+                >
+                  Mana
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowCounters(true)}
+                  className="rounded-lg border border-slate-700 bg-slate-900 p-1.5 text-amber-400"
+                  title="Stats & Commander Damage"
+                >
+                  <Shield className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+
+            {mobileManaOpen && (
+              <div className="flex items-center justify-between border-t border-slate-800/80 bg-slate-900/80 px-3 py-1.5">
+                <div className="flex items-center gap-1.5">
+                  {MANA_KEYS.map(({ key, bg, label }) => (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() =>
+                        onAction({ type: 'UPDATE_MANA_POOL', color: key, delta: 1 })
+                      }
+                      className={`flex h-7 w-7 items-center justify-center rounded-full text-xs font-extrabold shadow ${bg}`}
+                    >
+                      {myPlayer.manaPool[key] > 0 ? myPlayer.manaPool[key] : label}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onAction({ type: 'UPDATE_MANA_POOL', clear: true })}
+                  className="text-xs font-semibold text-amber-300"
+                >
+                  Clear
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Bottom Dock: Desktop Life/Mana + Shared Responsive Private Hand */}
+          <div className="flex h-32 md:h-44 shrink-0 border-t border-slate-800/90 bg-slate-950/95">
+            {/* Desktop Left Player Control Cluster */}
+            <div className="hidden md:flex w-64 lg:w-72 shrink-0 flex-col justify-between border-r border-slate-800/90 p-2.5">
               {/* Life Total & Badges */}
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1">
@@ -1775,6 +2087,12 @@ export const TabletopView: React.FC<TabletopViewProps> = ({
                         setHovered({ card: card.card, flipped: false, hidden: false })
                       }
                       onPointerDown={(e) => startZoneCardDrag(card, e)}
+                      onClick={(e) => {
+                        if (isMobile) {
+                          e.stopPropagation();
+                          setContextMenu({ instance: card, x: e.clientX, y: e.clientY });
+                        }
+                      }}
                       onDoubleClick={() =>
                         onAction({
                           type: 'MOVE_CARD',
@@ -1842,86 +2160,115 @@ export const TabletopView: React.FC<TabletopViewProps> = ({
           </div>
         </div>
 
-        {/* Collapsible & Resizable Right Sidebar: Card Zoom Inspector + Action Log / Chat */}
+        {/* Collapsible & Resizable Right Sidebar (Slide-over Drawer on Mobile, Resizable Dock on Desktop) */}
         {showSidebar && (
-          <aside
-            style={{ width: `${sidebarWidth}px` }}
-            className="relative flex shrink-0 flex-col border-l border-slate-800/90 bg-slate-950/95"
-          >
-            {/* Draggable Left Border Resize Handle */}
-            <div
-              onPointerDown={startSidebarWidthDrag}
-              title="Drag left or right to resize sidebar width"
-              className="group absolute inset-y-0 -left-1.5 z-30 flex w-3 cursor-col-resize items-center justify-center"
+          <>
+            {isMobile && (
+              <div
+                onClick={() => setShowSidebar(false)}
+                className="fixed inset-0 z-30 bg-black/60 backdrop-blur-xs"
+              />
+            )}
+            <aside
+              style={isMobile ? undefined : { width: `${sidebarWidth}px` }}
+              className={
+                isMobile
+                  ? 'fixed inset-y-0 right-0 z-40 flex w-[92vw] max-w-sm flex-col border-l border-slate-700 bg-slate-950 shadow-2xl'
+                  : 'relative flex shrink-0 flex-col border-l border-slate-800/90 bg-slate-950/95'
+              }
             >
-              <div className="h-full w-0.5 bg-transparent transition group-hover:bg-amber-400" />
-              <div className="absolute rounded-full border border-slate-700 bg-slate-900 p-0.5 text-slate-400 shadow group-hover:border-amber-400 group-hover:text-amber-300">
-                <GripVertical className="h-3.5 w-3.5" />
-              </div>
-            </div>
-
-            {/* Collapsible & Height-Resizable Card Inspector */}
-            <div className="flex shrink-0 flex-col border-b border-slate-800">
-              <div className="flex items-center justify-between bg-slate-900/70 px-3 py-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                <span>Card Inspector</span>
-                <button
-                  type="button"
-                  onClick={() => setInspectorCollapsed((v) => !v)}
-                  className="flex items-center gap-1 rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-semibold text-slate-300 hover:bg-slate-700"
-                >
-                  {inspectorCollapsed ? (
-                    <>
-                      <ChevronDown className="h-3 w-3" /> Show
-                    </>
-                  ) : (
-                    <>
-                      <ChevronUp className="h-3 w-3" /> Hide
-                    </>
-                  )}
-                </button>
-              </div>
-              {!inspectorCollapsed && (
+              {/* Draggable Left Border Resize Handle (Desktop) */}
+              {!isMobile && (
                 <div
-                  style={{ height: chatFloating ? 'auto' : `${inspectorHeight}px` }}
-                  className="overflow-y-auto p-3"
+                  onPointerDown={startSidebarWidthDrag}
+                  title="Drag left or right to resize sidebar width"
+                  className="group absolute inset-y-0 -left-1.5 z-30 flex w-3 cursor-col-resize items-center justify-center"
                 >
-                  <CardPreviewPane
-                    card={hovered.card}
-                    initialFlipped={hovered.flipped}
-                    hidden={hovered.hidden}
-                  />
+                  <div className="h-full w-0.5 bg-transparent transition group-hover:bg-amber-400" />
+                  <div className="absolute rounded-full border border-slate-700 bg-slate-900 p-0.5 text-slate-400 shadow group-hover:border-amber-400 group-hover:text-amber-300">
+                    <GripVertical className="h-3.5 w-3.5" />
+                  </div>
                 </div>
               )}
-            </div>
 
-            {/* Horizontal Resize Splitter (only when Inspector is open and Chat is docked) */}
-            {!inspectorCollapsed && !chatFloating && (
-              <div
-                onPointerDown={startInspectorSplitDrag}
-                title="Drag up or down to resize Card Inspector vs Chat"
-                className="group flex h-2.5 shrink-0 cursor-row-resize items-center justify-center border-b border-slate-800 bg-slate-900/80 hover:bg-amber-500/20"
-              >
-                <GripHorizontal className="h-3.5 w-3.5 text-slate-500 group-hover:text-amber-300" />
+              {/* Collapsible & Height-Resizable Card Inspector */}
+              <div className="flex shrink-0 flex-col border-b border-slate-800">
+                <div className="flex items-center justify-between bg-slate-900/70 px-3 py-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                  <span>Card Inspector</span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setInspectorCollapsed((v) => !v)}
+                      className="flex items-center gap-1 rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-semibold text-slate-300 hover:bg-slate-700"
+                    >
+                      {inspectorCollapsed ? (
+                        <>
+                          <ChevronDown className="h-3 w-3" /> Show
+                        </>
+                      ) : (
+                        <>
+                          <ChevronUp className="h-3 w-3" /> Hide
+                        </>
+                      )}
+                    </button>
+                    {isMobile && (
+                      <button
+                        type="button"
+                        onClick={() => setShowSidebar(false)}
+                        className="rounded bg-slate-800 p-1 text-slate-300 hover:text-white"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+                {!inspectorCollapsed && (
+                  <div
+                    style={{
+                      height: chatFloating
+                        ? 'auto'
+                        : `${isMobile ? Math.min(240, inspectorHeight) : inspectorHeight}px`,
+                    }}
+                    className="overflow-y-auto p-3"
+                  >
+                    <CardPreviewPane
+                      card={hovered.card}
+                      initialFlipped={hovered.flipped}
+                      hidden={hovered.hidden}
+                    />
+                  </div>
+                )}
               </div>
-            )}
 
-            {/* Docked Chat & Log Panel (or notice when popped out) */}
-            {!chatFloating ? (
-              renderChatPanelContent(false)
-            ) : (
-              <div className="flex flex-1 flex-col items-center justify-center gap-2 p-4 text-center text-xs text-slate-500">
-                <Move className="h-5 w-5 text-amber-400/70" />
-                <p>Chat is floating on the table.</p>
-                <button
-                  type="button"
-                  onClick={() => setChatFloating(false)}
-                  className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-semibold text-amber-300 hover:bg-slate-800"
+              {/* Horizontal Resize Splitter (only when Inspector is open and Chat is docked) */}
+              {!inspectorCollapsed && !chatFloating && (
+                <div
+                  onPointerDown={startInspectorSplitDrag}
+                  title="Drag up or down to resize Card Inspector vs Chat"
+                  className="group flex h-2.5 shrink-0 cursor-row-resize items-center justify-center border-b border-slate-800 bg-slate-900/80 hover:bg-amber-500/20"
                 >
-                  Dock Chat Back Here
-                </button>
-              </div>
-            )}
-          </aside>
+                  <GripHorizontal className="h-3.5 w-3.5 text-slate-500 group-hover:text-amber-300" />
+                </div>
+              )}
+
+              {/* Docked Chat & Log Panel (or notice when popped out) */}
+              {!chatFloating ? (
+                renderChatPanelContent(false)
+              ) : (
+                <div className="flex flex-1 flex-col items-center justify-center gap-2 p-4 text-center text-xs text-slate-500">
+                  <Move className="h-5 w-5 text-amber-400/70" />
+                  <p>Chat is floating on the table.</p>
+                  <button
+                    type="button"
+                    onClick={() => setChatFloating(false)}
+                    className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-semibold text-amber-300 hover:bg-slate-800"
+                  >
+                    Dock Chat Back Here
+                  </button>
+                </div>
+              )}
+            </aside>
+          </>
         )}
       </div>
 
@@ -2010,7 +2357,7 @@ export const TabletopView: React.FC<TabletopViewProps> = ({
         </div>
       )}
 
-      {/* Context Menu */}
+      {/* Context Menu / Mobile Action Sheet */}
       {contextMenu && (
         <CardContextMenu
           instance={contextMenu.instance}
@@ -2019,8 +2366,41 @@ export const TabletopView: React.FC<TabletopViewProps> = ({
           players={roomState.players}
           myPlayerId={myPlayer.id}
           onAction={onAction}
+          onInspectFull={(inst) =>
+            setFullInspect({ card: inst.card, flipped: inst.flipped })
+          }
           onClose={() => setContextMenu(null)}
         />
+      )}
+
+      {/* Full-Screen Mobile/Desktop Card Reader Modal */}
+      {fullInspect && (
+        <div
+          onClick={() => setFullInspect(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-xs"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm rounded-2xl border border-slate-700 bg-slate-950 p-4 shadow-2xl"
+          >
+            <div className="mb-2 flex items-center justify-between">
+              <span className="text-xs font-bold uppercase tracking-wider text-amber-300">
+                Card Reader
+              </span>
+              <button
+                type="button"
+                onClick={() => setFullInspect(null)}
+                className="rounded-lg bg-slate-800 p-1 text-slate-300 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <CardPreviewPane
+              card={fullInspect.card}
+              initialFlipped={fullInspect.flipped}
+            />
+          </div>
+        </div>
       )}
 
       {/* Modals */}

@@ -45,6 +45,15 @@ export const BattlefieldCard: React.FC<BattlefieldCardProps> = ({
 }) => {
   const downPosRef = useRef<{ x: number; y: number } | null>(null);
   const draggedRef = useRef(false);
+  const longPressTimerRef = useRef<number | null>(null);
+  const longPressTriggeredRef = useRef(false);
+
+  const clearLongPress = () => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+  };
 
   const isHiddenFromViewer =
     instance.faceDown && (!isMine || instance.card.id === 'hidden-card-back');
@@ -68,8 +77,21 @@ export const BattlefieldCard: React.FC<BattlefieldCardProps> = ({
       return;
     }
 
+    onHover(instance.card, instance.flipped, isHiddenFromViewer);
+
+    // Long-press on touchscreens opens the Card Context Menu (since there's no right-click!)
+    clearLongPress();
+    longPressTriggeredRef.current = false;
+    const pressX = e.clientX;
+    const pressY = e.clientY;
+    if (e.pointerType === 'touch' || e.pointerType === 'pen') {
+      longPressTimerRef.current = window.setTimeout(() => {
+        longPressTriggeredRef.current = true;
+        onContextMenu(instance, pressX, pressY);
+      }, 450);
+    }
+
     if (!isMine) {
-      onHover(instance.card, instance.flipped, isHiddenFromViewer);
       return;
     }
 
@@ -77,6 +99,7 @@ export const BattlefieldCard: React.FC<BattlefieldCardProps> = ({
     draggedRef.current = false;
 
     if (e.shiftKey) {
+      clearLongPress();
       onSelect(instance.instanceId, true);
       return;
     }
@@ -84,7 +107,25 @@ export const BattlefieldCard: React.FC<BattlefieldCardProps> = ({
     onDragStart(instance, e);
   };
 
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!downPosRef.current) return;
+    if (
+      Math.hypot(e.clientX - downPosRef.current.x, e.clientY - downPosRef.current.y) >= 8
+    ) {
+      draggedRef.current = true;
+      clearLongPress();
+    }
+  };
+
   const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    clearLongPress();
+
+    if (longPressTriggeredRef.current) {
+      longPressTriggeredRef.current = false;
+      downPosRef.current = null;
+      return;
+    }
+
     if (arrowMode || e.altKey) {
       e.stopPropagation();
       onArrowPointerUp?.(instance);
@@ -96,8 +137,8 @@ export const BattlefieldCard: React.FC<BattlefieldCardProps> = ({
     const dy = Math.abs(e.clientY - downPosRef.current.y);
     downPosRef.current = null;
 
-    if (dx < 5 && dy < 5 && !e.shiftKey && !draggedRef.current) {
-      // Single click = Tap / Untap directly!
+    if (dx < 6 && dy < 6 && !e.shiftKey && !draggedRef.current) {
+      // Single click/tap = Tap / Untap directly!
       onClickTap(instance.instanceId);
     }
   };
@@ -108,7 +149,9 @@ export const BattlefieldCard: React.FC<BattlefieldCardProps> = ({
       data-player-id={instance.controllerId}
       onMouseEnter={() => onHover(instance.card, instance.flipped, isHiddenFromViewer)}
       onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
+      onPointerCancel={clearLongPress}
       onContextMenu={(e) => {
         e.preventDefault();
         e.stopPropagation();

@@ -18,6 +18,9 @@ import {
   Check,
   Sparkles,
   RefreshCw,
+  ChevronDown,
+  ChevronUp,
+  X,
 } from 'lucide-react';
 import type { CardDefinition, Deck, DeckBoard } from '@shared/types';
 import { exportDeckToText } from '@shared/deckParser';
@@ -83,6 +86,8 @@ export const DeckBuilderView: React.FC<DeckBuilderViewProps> = ({
   const [tab, setTab] = useState<BuilderTab>(initialTab);
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
   const [hoveredCard, setHoveredCard] = useState<CardDefinition | null>(null);
+  const [zoomCard, setZoomCard] = useState<CardDefinition | null>(null);
+  const [mobileDecksOpen, setMobileDecksOpen] = useState(false);
   const [copiedText, setCopiedText] = useState(false);
 
   // Scryfall manual search state
@@ -204,13 +209,24 @@ export const DeckBuilderView: React.FC<DeckBuilderViewProps> = ({
   const sideboard = activeDeck?.cards.filter((e) => e.board === 'sideboard') ?? [];
 
   return (
-    <div className="mx-auto flex w-full max-w-[1600px] flex-1 flex-col gap-4 p-4 lg:flex-row">
-      {/* Left Sidebar: Saved Decks */}
-      <aside className="flex w-full flex-col gap-3 rounded-2xl border border-slate-800/90 bg-slate-900/50 p-3.5 lg:w-64 lg:shrink-0">
-        <div className="flex items-center justify-between">
-          <h2 className="text-xs font-bold uppercase tracking-wider text-slate-400">
-            My Decks ({decks.length})
-          </h2>
+    <div className="mx-auto flex w-full max-w-[1600px] flex-1 flex-col gap-3 sm:gap-4 p-2.5 sm:p-4 lg:flex-row">
+      {/* Left Sidebar: Saved Decks (Collapsible compact bar on mobile!) */}
+      <aside className="flex w-full flex-col gap-3 rounded-2xl border border-slate-800/90 bg-slate-900/50 p-3 lg:w-64 lg:shrink-0">
+        <div className="flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => setMobileDecksOpen((v) => !v)}
+            className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-300 lg:pointer-events-none"
+          >
+            <span>My Decks ({decks.length})</span>
+            <span className="lg:hidden text-amber-400">
+              {mobileDecksOpen ? (
+                <ChevronUp className="h-4 w-4" />
+              ) : (
+                <ChevronDown className="h-4 w-4" />
+              )}
+            </span>
+          </button>
           <div className="flex items-center gap-1">
             <input
               ref={jsonInputRef}
@@ -239,7 +255,11 @@ export const DeckBuilderView: React.FC<DeckBuilderViewProps> = ({
           </div>
         </div>
 
-        <div className="flex flex-col gap-1.5 max-h-[260px] overflow-y-auto lg:max-h-none lg:flex-1">
+        <div
+          className={`${
+            mobileDecksOpen ? 'flex' : 'hidden lg:flex'
+          } flex-col gap-1.5 max-h-[240px] overflow-y-auto lg:max-h-none lg:flex-1`}
+        >
           {decks.length === 0 ? (
             <div className="rounded-xl border border-dashed border-slate-800 p-4 text-center text-xs text-slate-500">
               No saved decks yet. Scan cards with your camera, browse official precons, or import a URL!
@@ -251,7 +271,10 @@ export const DeckBuilderView: React.FC<DeckBuilderViewProps> = ({
               return (
                 <div
                   key={d.id}
-                  onClick={() => onSelectDeck(d.id)}
+                  onClick={() => {
+                    onSelectDeck(d.id);
+                    setMobileDecksOpen(false);
+                  }}
                   className={`group relative flex cursor-pointer items-center gap-2.5 rounded-xl border p-2 transition ${
                     selected
                       ? 'border-amber-500/60 bg-amber-500/10'
@@ -424,16 +447,16 @@ export const DeckBuilderView: React.FC<DeckBuilderViewProps> = ({
           )}
         </div>
 
-        {/* Navigation Tabs */}
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800/90 bg-slate-900/50 p-1.5">
-          <div className="flex flex-wrap gap-1">
+        {/* Navigation Tabs (horizontally scrollable on mobile) */}
+        <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-800/90 bg-slate-900/50 p-1.5">
+          <div className="flex flex-nowrap gap-1 overflow-x-auto no-scrollbar">
             {(
               [
                 { id: 'deck', label: 'Deck Cards', icon: LayoutGrid },
-                { id: 'scan', label: 'Scan Cards (Photo/Camera)', icon: Camera },
-                { id: 'precons', label: 'Precon Decks', icon: Package },
+                { id: 'scan', label: 'Scan Cards', icon: Camera },
+                { id: 'precons', label: 'Precons', icon: Package },
                 { id: 'import', label: 'Import URL / Text', icon: Link2 },
-                { id: 'search', label: 'Search Scryfall', icon: Search },
+                { id: 'search', label: 'Search Cards', icon: Search },
               ] as const
             ).map((item) => {
               const Icon = item.icon;
@@ -443,7 +466,7 @@ export const DeckBuilderView: React.FC<DeckBuilderViewProps> = ({
                   key={item.id}
                   type="button"
                   onClick={() => setTab(item.id)}
-                  className={`flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold transition ${
+                  className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-2 text-xs font-semibold transition ${
                     active
                       ? 'bg-amber-500 text-slate-950 shadow'
                       : 'text-slate-300 hover:bg-slate-800 hover:text-white'
@@ -535,7 +558,8 @@ export const DeckBuilderView: React.FC<DeckBuilderViewProps> = ({
                         src={card.imageUrl}
                         alt={card.name}
                         loading="lazy"
-                        className="aspect-[63/88] w-full rounded-[5%] object-cover shadow"
+                        onClick={() => setZoomCard(card)}
+                        className="aspect-[63/88] w-full cursor-pointer rounded-[5%] object-cover shadow"
                       />
                       <div className="truncate text-[11px] font-semibold text-slate-200">
                         {card.name}
@@ -628,6 +652,7 @@ export const DeckBuilderView: React.FC<DeckBuilderViewProps> = ({
                             entry={entry}
                             viewMode="grid"
                             onHover={setHoveredCard}
+                            onInspect={setZoomCard}
                             onDelta={(d) =>
                               onSaveDeck(
                                 updateDeckCardQuantity(activeDeck, entry.card.id, 'commander', d)
@@ -662,6 +687,7 @@ export const DeckBuilderView: React.FC<DeckBuilderViewProps> = ({
                                   entry={entry}
                                   viewMode="grid"
                                   onHover={setHoveredCard}
+                                  onInspect={setZoomCard}
                                   onDelta={(d) =>
                                     onSaveDeck(
                                       updateDeckCardQuantity(activeDeck, entry.card.id, 'main', d)
@@ -683,6 +709,7 @@ export const DeckBuilderView: React.FC<DeckBuilderViewProps> = ({
                                   entry={entry}
                                   viewMode="list"
                                   onHover={setHoveredCard}
+                                  onInspect={setZoomCard}
                                   onDelta={(d) =>
                                     onSaveDeck(
                                       updateDeckCardQuantity(activeDeck, entry.card.id, 'main', d)
@@ -714,6 +741,7 @@ export const DeckBuilderView: React.FC<DeckBuilderViewProps> = ({
                             entry={entry}
                             viewMode="grid"
                             onHover={setHoveredCard}
+                            onInspect={setZoomCard}
                             onDelta={(d) =>
                               onSaveDeck(
                                 updateDeckCardQuantity(activeDeck, entry.card.id, 'sideboard', d)
@@ -735,6 +763,33 @@ export const DeckBuilderView: React.FC<DeckBuilderViewProps> = ({
           )}
         </div>
       </main>
+
+      {/* Tap-to-Zoom Card Preview Modal (especially handy on mobile phones!) */}
+      {zoomCard && (
+        <div
+          onClick={() => setZoomCard(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-xs"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm rounded-2xl border border-slate-700 bg-slate-950 p-4 shadow-2xl"
+          >
+            <div className="mb-2 flex items-center justify-between">
+              <span className="text-xs font-bold uppercase tracking-wider text-amber-300">
+                Card Details
+              </span>
+              <button
+                type="button"
+                onClick={() => setZoomCard(null)}
+                className="rounded-lg bg-slate-800 p-1 text-slate-300 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <CardPreviewPane card={zoomCard} />
+          </div>
+        </div>
+      )}
     </div>
   );
 };
@@ -743,6 +798,7 @@ interface DeckCardTileProps {
   entry: Deck['cards'][number];
   viewMode: 'grid' | 'list';
   onHover: (card: CardDefinition) => void;
+  onInspect: (card: CardDefinition) => void;
   onDelta: (delta: number) => void;
   onMoveBoard: (to: DeckBoard) => void;
 }
@@ -751,6 +807,7 @@ const DeckCardTile: React.FC<DeckCardTileProps> = ({
   entry,
   viewMode,
   onHover,
+  onInspect,
   onDelta,
   onMoveBoard,
 }) => {
@@ -760,7 +817,10 @@ const DeckCardTile: React.FC<DeckCardTileProps> = ({
         onMouseEnter={() => onHover(entry.card)}
         className="flex items-center justify-between gap-2 px-3 py-1.5 text-xs hover:bg-slate-800/60"
       >
-        <div className="flex items-center gap-2.5 min-w-0">
+        <div
+          onClick={() => onInspect(entry.card)}
+          className="flex cursor-pointer items-center gap-2.5 min-w-0 flex-1"
+        >
           <span className="w-6 text-right font-mono font-bold text-amber-300">
             {entry.quantity}×
           </span>
@@ -809,7 +869,8 @@ const DeckCardTile: React.FC<DeckCardTileProps> = ({
           src={entry.card.imageUrl}
           alt={entry.card.name}
           loading="lazy"
-          className="aspect-[63/88] w-full rounded-[5%] object-cover shadow"
+          onClick={() => onInspect(entry.card)}
+          className="aspect-[63/88] w-full cursor-pointer rounded-[5%] object-cover shadow"
         />
         <span className="absolute top-1.5 left-1.5 rounded-full bg-slate-950/90 px-2 py-0.5 text-[11px] font-bold text-amber-300 border border-amber-500/40 shadow">
           {entry.quantity}×

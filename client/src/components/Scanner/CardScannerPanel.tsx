@@ -73,6 +73,7 @@ export const CardScannerPanel: React.FC<CardScannerPanelProps> = ({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const nativeCamInputRef = useRef<HTMLInputElement | null>(null);
   const searchAbortRef = useRef<AbortController | null>(null);
 
   const activeScan = queue.find((item) => item.id === activeScanId) ?? queue[0] ?? null;
@@ -374,7 +375,7 @@ export const CardScannerPanel: React.FC<CardScannerPanelProps> = ({
 
         {mode === 'camera' ? (
           <div className="overflow-hidden rounded-xl border border-slate-800 bg-slate-950">
-            <div className="relative aspect-video w-full bg-slate-950 flex items-center justify-center overflow-hidden">
+            <div className="relative aspect-[3/4] max-h-[60dvh] sm:aspect-video sm:max-h-none w-full bg-slate-950 flex items-center justify-center overflow-hidden">
               <video
                 ref={videoRef}
                 playsInline
@@ -539,6 +540,33 @@ export const CardScannerPanel: React.FC<CardScannerPanelProps> = ({
                   </div>
                 </>
               )}
+            </div>
+
+            {/* Native mobile camera photo fallback button (razor-sharp autofocus on iOS/Android) */}
+            <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-900/70 p-3">
+              <input
+                ref={nativeCamInputRef}
+                type="file"
+                accept="image/*"
+                capture="environment"
+                className="hidden"
+                onChange={(e) => void handleFilesSelected(e.target.files)}
+              />
+              <div className="text-xs">
+                <div className="font-semibold text-slate-200">On a phone?</div>
+                <div className="text-[11px] text-slate-400">
+                  Use your phone's native camera for crisp autofocus on card titles.
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={scanning}
+                onClick={() => nativeCamInputRef.current?.click()}
+                className="shrink-0 flex items-center gap-1.5 rounded-lg bg-amber-500 px-3 py-2 text-xs font-bold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
+              >
+                <Camera className="h-3.5 w-3.5" />
+                Snap Photo
+              </button>
             </div>
 
             <div className="flex items-center justify-between gap-3 rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2 text-xs">
