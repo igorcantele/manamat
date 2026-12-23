@@ -22,6 +22,10 @@ app.get('/api/health', (_req, res) => {
   res.json({ ok: true, service: 'manamat-server' });
 });
 
+app.get('/api/rooms', (_req, res) => {
+  res.json({ rooms: roomManager.listOpenPublicRooms() });
+});
+
 app.get('/api/rooms/:code', (req, res) => {
   const summary = roomManager.getRoomSummary(req.params.code);
   if (!summary) {
@@ -55,10 +59,13 @@ wss.on('connection', (ws) => {
       const msg = JSON.parse(raw.toString()) as ClientWsMessage;
       switch (msg.type) {
         case 'CREATE_ROOM':
-          roomManager.createRoom(ws, msg.playerName, msg.format, msg.deck);
+          roomManager.createRoom(ws, msg.playerName, msg.format, msg.deck, msg.isPublic !== false);
           break;
         case 'JOIN_ROOM':
           roomManager.joinRoom(ws, msg.roomCode, msg.playerName, msg.playerId, msg.deck);
+          break;
+        case 'LEAVE_ROOM':
+          roomManager.leaveRoom(ws);
           break;
         case 'ACTION':
           roomManager.handleAction(ws, msg.action);

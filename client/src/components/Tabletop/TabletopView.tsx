@@ -30,6 +30,7 @@ import {
   PanelRight,
   Package,
   Link2,
+  Users,
 } from 'lucide-react';
 import {
   PHASES,
@@ -63,6 +64,7 @@ interface TabletopViewProps {
   savedDecks: Deck[];
   onSaveDeck: (deck: Deck) => void;
   onAction: (action: TableAction) => void;
+  onOpenOnlineLobby?: () => void;
   onExit: () => void;
 }
 
@@ -83,6 +85,7 @@ export const TabletopView: React.FC<TabletopViewProps> = ({
   savedDecks,
   onSaveDeck,
   onAction,
+  onOpenOnlineLobby,
   onExit,
 }) => {
   const myPlayer = roomState.players.find((p) => p.id === myPlayerId) ?? roomState.players[0];
@@ -719,9 +722,21 @@ export const TabletopView: React.FC<TabletopViewProps> = ({
           </button>
 
           {isSolo ? (
-            <span className="rounded-full border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-bold text-emerald-300">
-              Solo Playtest
-            </span>
+            <div className="flex items-center gap-1.5">
+              <span className="rounded-full border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-bold text-emerald-300">
+                Solo Playtest
+              </span>
+              {onOpenOnlineLobby && (
+                <button
+                  type="button"
+                  onClick={onOpenOnlineLobby}
+                  className="flex items-center gap-1 rounded-lg bg-amber-500/20 border border-amber-500/40 px-2 py-0.5 text-[11px] font-semibold text-amber-300 hover:bg-amber-500 hover:text-slate-950"
+                >
+                  <Users className="h-3 w-3" />
+                  Play Multiplayer
+                </button>
+              )}
+            </div>
           ) : (
             <div className="flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-xs">
               <span
@@ -733,10 +748,13 @@ export const TabletopView: React.FC<TabletopViewProps> = ({
               <span className="font-mono font-bold tracking-wider text-amber-300">
                 {roomState.roomCode}
               </span>
+              <span className="rounded bg-slate-900/90 px-1.5 py-0.5 text-[10px] font-semibold text-slate-300">
+                {roomState.players.length}p
+              </span>
               <button
                 type="button"
                 onClick={() => void handleCopyInvite()}
-                className="ml-1 flex items-center gap-1 rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-200 hover:bg-amber-500 hover:text-slate-950"
+                className="ml-0.5 flex items-center gap-1 rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-200 hover:bg-amber-500 hover:text-slate-950"
               >
                 {copiedLink ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
                 {copiedLink ? 'Copied!' : 'Invite'}
@@ -857,26 +875,95 @@ export const TabletopView: React.FC<TabletopViewProps> = ({
       {/* Main Split: Playmats (Left/Center) + Inspector & Log (Right) */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-          {/* Opponents Area (1v1 top mat or 3-4p Commander Pod grid) */}
+          {/* Waiting for friends banner when hosting alone in an online room */}
+          {!isSolo && opponents.length === 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/25 bg-amber-950/20 px-3 py-1.5 text-xs">
+              <div className="flex items-center gap-2 text-amber-200">
+                <Users className="h-3.5 w-3.5 text-amber-400" />
+                <span>
+                  Waiting for other players (1/8 seated) — share code{' '}
+                  <strong className="font-mono text-amber-300">{roomState.roomCode}</strong> or the invite link so friends can join this table!
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleCopyInvite()}
+                className="flex items-center gap-1 rounded-lg bg-amber-500 px-2.5 py-1 text-[11px] font-bold text-slate-950 hover:bg-amber-400"
+              >
+                {copiedLink ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                {copiedLink ? 'Invite Link Copied!' : 'Copy Invite Link'}
+              </button>
+            </div>
+          )}
+
+          {/* Opponents Area (supports 2–8 player pods with Pod Grid + Focus Seat switcher) */}
           {opponents.length > 0 && (
-            <div
-              className={`grid shrink-0 gap-1.5 border-b border-slate-800/90 bg-slate-950/90 p-1.5 ${
-                expandedOppId
-                  ? 'h-[45%] grid-cols-1'
-                  : opponents.length === 1
-                    ? 'h-[36%] grid-cols-1'
-                    : opponents.length === 2
-                      ? 'h-[34%] grid-cols-2'
-                      : 'h-[34%] grid-cols-3'
-              }`}
-            >
+            <div className="flex shrink-0 flex-col border-b border-slate-800/90 bg-slate-950/90">
+              {/* Seat Switcher Bar for 3+ player pods */}
+              {opponents.length >= 2 && (
+                <div className="flex items-center gap-1.5 overflow-x-auto border-b border-slate-800/70 px-2 py-1 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setExpandedOppId(null)}
+                    className={`shrink-0 rounded-md px-2 py-0.5 font-bold transition ${
+                      expandedOppId === null
+                        ? 'bg-amber-500 text-slate-950'
+                        : 'bg-slate-900 text-slate-300 hover:bg-slate-800'
+                    }`}
+                  >
+                    All Opponents ({opponents.length})
+                  </button>
+                  {opponents.map((opp) => (
+                    <button
+                      key={opp.id}
+                      type="button"
+                      onClick={() =>
+                        setExpandedOppId((cur) => (cur === opp.id ? null : opp.id))
+                      }
+                      className={`flex shrink-0 items-center gap-1.5 rounded-md border px-2 py-0.5 font-semibold transition ${
+                        expandedOppId === opp.id
+                          ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                          : 'border-slate-800 bg-slate-900/80 text-slate-300 hover:border-slate-700'
+                      }`}
+                    >
+                      <span
+                        className="h-2 w-2 rounded-full"
+                        style={{ backgroundColor: opp.color }}
+                      />
+                      <span>{opp.name}</span>
+                      <span className="font-mono text-amber-300">♥{opp.life}</span>
+                      {!opp.connected && (
+                        <span className="text-[9px] text-red-400">(off)</span>
+                      )}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              <div
+                className={`grid gap-1.5 p-1.5 ${
+                  expandedOppId
+                    ? 'h-[44vh] grid-cols-1'
+                    : opponents.length === 1
+                      ? 'h-[35vh] grid-cols-1'
+                      : opponents.length === 2
+                        ? 'h-[33vh] grid-cols-2'
+                        : opponents.length === 3
+                          ? 'h-[33vh] grid-cols-3'
+                          : 'h-[40vh] grid-cols-2 lg:grid-cols-3 overflow-y-auto'
+                }`}
+              >
               {opponents
                 .filter((opp) => !expandedOppId || opp.id === expandedOppId)
-                .map((opp) => (
+                .map((opp) => {
+                  const revealedHandCards = opp.hand.filter(
+                    (c) => c.card.id !== 'hidden-card-back'
+                  );
+                  return (
                   <div
                     key={opp.id}
                     data-player-mat={opp.id}
-                    className="opponent-playmat-surface relative flex flex-col overflow-hidden rounded-xl border border-slate-800/90"
+                    className="opponent-playmat-surface relative flex min-h-[150px] flex-col overflow-hidden rounded-xl border border-slate-800/90"
                   >
                     {/* Opponent HUD strip */}
                     <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-slate-800/80 bg-slate-950/85 px-2.5 py-1 text-[11px] z-10">
@@ -886,6 +973,11 @@ export const TabletopView: React.FC<TabletopViewProps> = ({
                           style={{ backgroundColor: opp.color }}
                         />
                         <span className="font-bold text-slate-100">{opp.name}</span>
+                        {roomState.activePlayerId === opp.id && (
+                          <span className="rounded bg-amber-500/20 px-1 text-[9px] font-bold text-amber-300">
+                            TURN
+                          </span>
+                        )}
                         {!opp.connected && (
                           <span className="rounded bg-red-950 px-1 text-[9px] text-red-300">
                             Offline
@@ -899,7 +991,7 @@ export const TabletopView: React.FC<TabletopViewProps> = ({
                         )}
                       </div>
 
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-1.5">
                         <span className="rounded bg-slate-800 px-2 py-0.5 font-mono font-bold text-amber-300">
                           ♥ {opp.life}
                         </span>
@@ -908,8 +1000,16 @@ export const TabletopView: React.FC<TabletopViewProps> = ({
                             ☠ {opp.poison}
                           </span>
                         )}
-                        <span className="text-slate-400">Hand: {opp.hand.length}</span>
-                        <span className="text-slate-400">Lib: {opp.library.length}</span>
+                        {(myPlayer.commanderDamage[opp.id] ?? 0) > 0 && (
+                          <span
+                            title={`Commander damage dealt to you by ${opp.name}`}
+                            className="rounded bg-red-950/80 px-1.5 py-0.5 font-mono text-red-300"
+                          >
+                            ⚔ {myPlayer.commanderDamage[opp.id]}
+                          </span>
+                        )}
+                        <span className="text-slate-400">H:{opp.hand.length}</span>
+                        <span className="text-slate-400">L:{opp.library.length}</span>
                         <button
                           type="button"
                           onClick={() =>
@@ -934,7 +1034,7 @@ export const TabletopView: React.FC<TabletopViewProps> = ({
                           }
                           className="rounded bg-slate-800/80 px-1.5 py-0.5 text-slate-300 hover:bg-slate-700"
                         >
-                          Exile ({opp.exile.length})
+                          Ex ({opp.exile.length})
                         </button>
                         {opp.command.length > 0 && (
                           <button
@@ -993,13 +1093,33 @@ export const TabletopView: React.FC<TabletopViewProps> = ({
                         />
                       ))}
 
-                      {/* Show opponent's revealed top card or revealed hand snippet */}
-                      {opp.topCardRevealed && opp.library[0] && (
+                      {/* Show opponent's revealed hand cards if they revealed any */}
+                      {revealedHandCards.length > 0 && (
+                        <div className="absolute left-2 bottom-2 z-20 flex items-center gap-1 rounded-lg border border-amber-400/50 bg-slate-950/90 p-1 shadow-lg">
+                          <span className="px-1 text-[9px] font-bold uppercase text-amber-300">
+                            Revealed:
+                          </span>
+                          {revealedHandCards.slice(0, 6).map((rc) => (
+                            <img
+                              key={rc.instanceId}
+                              src={rc.card.imageUrl}
+                              alt={rc.card.name}
+                              onMouseEnter={() =>
+                                setHovered({ card: rc.card, flipped: false, hidden: false })
+                              }
+                              className="h-10 w-7 cursor-pointer rounded object-cover ring-1 ring-amber-400/60"
+                            />
+                          ))}
+                        </div>
+                      )}
+
+                      {/* Show opponent's revealed top card */}
+                      {opp.topCardRevealed && opp.library[0] && opp.library[0].card.id !== 'hidden-card-back' && (
                         <div
                           onMouseEnter={() =>
                             setHovered({ card: opp.library[0].card, flipped: false, hidden: false })
                           }
-                          className="absolute right-2 bottom-2 flex items-center gap-1.5 rounded-lg border border-sky-400/50 bg-slate-950/90 p-1 text-[10px] text-sky-200 shadow-lg"
+                          className="absolute right-2 bottom-2 z-20 flex items-center gap-1.5 rounded-lg border border-sky-400/50 bg-slate-950/90 p-1 text-[10px] text-sky-200 shadow-lg"
                         >
                           <img
                             src={opp.library[0].card.imageUrl}
@@ -1011,7 +1131,9 @@ export const TabletopView: React.FC<TabletopViewProps> = ({
                       )}
                     </div>
                   </div>
-                ))}
+                  );
+                })}
+              </div>
             </div>
           )}
 

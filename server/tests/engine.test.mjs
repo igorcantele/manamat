@@ -301,8 +301,57 @@ test('Live HTTP API + 2-player WebSocket room sync & privacy', async () => {
     const bobUpdate = await bobUpdatePromise;
     assert.equal(bobUpdate.state.players[0].hand[0].card.id, HIDDEN_CARD_DEF.id);
 
+    // 4. Open rooms API lists this public room
+    const openRooms = await fetch(`http://127.0.0.1:${testPort}/api/rooms`).then((r) => r.json());
+    assert.ok(openRooms.rooms.some((r) => r.roomCode === joinedAlice.roomCode && r.playerCount === 2));
+
+    // 5. Players 3 & 4 (Charlie & Dana) join the same Commander pod
+    const charlieWs = new WebSocket(`ws://127.0.0.1:${testPort}/ws`);
+    await new Promise((res, rej) => { charlieWs.once('open', res); charlieWs.once('error', rej); });
+    const joinedCharlieP = waitMessage(charlieWs, (m) => m.type === 'ROOM_JOINED');
+    charlieWs.send(JSON.stringify({ type: 'JOIN_ROOM', roomCode: joinedAlice.roomCode, playerName: 'Charlie' }));
+    const joinedCharlie = await joinedCharlieP;
+    assert.equal(joinedCharlie.state.players.length, 3);
+
+    const danaWs = new WebSocket(`ws://127.0.0.1:${testPort}/ws`);
+    await new Promise((res, rej) => { danaWs.once('open', res); danaWs.once('error', rej); });
+    const joinedDanaP = waitMessage(danaWs, (m) => m.type === 'ROOM_JOINED');
+    danaWs.send(JSON.stringify({ type: 'JOIN_ROOM', roomCode: joinedAlice.roomCode, playerName: 'Dana' }));
+    const joinedDana = await joinedDanaP;
+    assert.equal(joinedDana.state.players.length, 4);
+
+    // 6. Alice disconnects and seamlessly reclaims her seat with her 2 drawn cards intact!
     aliceWs.close();
+    await new Promise((r) => setTimeout(r, 120));
+    const aliceWs2 = new WebSocket(`ws://127.0.0.1:${testPort}/ws`);
+    await new Promise((res, rej) => { aliceWs2.once('open', res); aliceWs2.once('error', rej); });
+    const rejoinedAliceP = waitMessage(aliceWs2, (m) => m.type === 'ROOM_JOINED');
+    aliceWs2.send(
+      JSON.stringify({
+        type: 'JOIN_ROOM',
+        roomCode: joinedAlice.roomCode,
+        playerName: 'Alice',
+        playerId: joinedAlice.playerId,
+      })
+    );
+    const rejoinedAlice = await rejoinedAliceP;
+    assert.equal(rejoinedAlice.state.players.length, 4);
+    assert.equal(rejoinedAlice.state.players[0].hand.length, 2);
+    assert.notEqual(rejoinedAlice.state.players[0].hand[0].card.id, HIDDEN_CARD_DEF.id);
+
+    // 7. Dana leaves voluntarily via LEAVE_ROOM -> pod drops cleanly back to 3 players
+    const afterLeaveP = waitMessage(
+      bobWs,
+      (m) => m.type === 'STATE_UPDATE' && m.state.players.length === 3
+    );
+    danaWs.send(JSON.stringify({ type: 'LEAVE_ROOM' }));
+    const afterLeave = await afterLeaveP;
+    assert.equal(afterLeave.state.players.length, 3);
+
+    aliceWs2.close();
     bobWs.close();
+    charlieWs.close();
+    danaWs.close();
   } finally {
     proc.kill();
   }

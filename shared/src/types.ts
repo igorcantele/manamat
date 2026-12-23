@@ -313,6 +313,7 @@ export type ClientWsMessage =
       playerName: string;
       format: 'commander' | '1v1';
       deck?: Deck;
+      isPublic?: boolean;
     }
   | {
       type: 'JOIN_ROOM';
@@ -321,8 +322,23 @@ export type ClientWsMessage =
       playerId?: string;
       deck?: Deck;
     }
+  | { type: 'LEAVE_ROOM' }
   | { type: 'ACTION'; action: TableAction }
   | { type: 'PING' };
+
+export interface OpenRoomSummary {
+  roomCode: string;
+  format: 'commander' | '1v1';
+  startingLife: number;
+  playerCount: number;
+  maxPlayers: number;
+  isPublic: boolean;
+  players: Array<{
+    name: string;
+    connected: boolean;
+    deckName?: string;
+  }>;
+}
 
 export type ServerWsMessage =
   | {
@@ -352,6 +368,10 @@ export const PLAYER_COLORS = [
   '#38bdf8', // Sky cyan
   '#c084fc', // Violet arcane
   '#34d399', // Emerald mana
+  '#fb7185', // Rose crimson
+  '#facc15', // Sun yellow
+  '#2dd4bf', // Teal aether
+  '#fb923c', // Ember orange
 ];
 
 export const PHASES: Array<{ id: GamePhase; label: string; short: string }> = [

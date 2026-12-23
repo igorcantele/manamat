@@ -6,6 +6,7 @@ import {
   makeId,
   sanitizeRoomStateForPlayer,
   type Deck,
+  type OpenRoomSummary,
   type RoomState,
   type ServerWsMessage,
   type TableAction,
@@ -19,12 +20,13 @@ interface ConnectedClient {
 
 interface ManagedRoom {
   state: RoomState;
+  isPublic: boolean;
   clients: Map<string, WebSocket>; // playerId -> ws
   lastActivityAt: number;
 }
 
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-const MAX_PLAYERS = 4;
+export const MAX_PLAYERS = 8;
 
 export class RoomManager {
   private rooms = new Map<string, ManagedRoom>();
@@ -35,11 +37,11 @@ export class RoomManager {
     setInterval(() => {
       const now = Date.now();
       for (const [code, room] of this.rooms.entries()) {
-        if (room.clients.size === 0 && now - room.lastActivityAt > 1000 * 60 * 60 * 4) {
+        if (room.clients.size === 0 && now - room.lastActivityAt > 1000 * 60 * 60 * 2) {
           this.rooms.delete(code);
         }
       }
-    }, 1000 * 60 * 15).unref();
+    }, 1000 * 60 * 10).unref();
   }
 
   private generateRoomCode(): string {
@@ -53,15 +55,14 @@ export class RoomManager {
     return makeId('R').slice(-6).toUpperCase();
   }
 
-  public getRoomSummary(roomCode: string) {
-    const room = this.rooms.get(roomCode.toUpperCase());
-    if (!room) return null;
+  private toSummary(room: ManagedRoom): OpenRoomSummary {
     return {
       roomCode: room.state.roomCode,
       format: room.state.format,
       startingLife: room.state.startingLife,
       playerCount: room.state.players.length,
       maxPlayers: MAX_PLAYERS,
+      isPublic: room.isPublic,
       players: room.state.players.map((p) => ({
         name: p.name,
         connected: p.connected,
@@ -70,11 +71,28 @@ export class RoomManager {
     };
   }
 
+  public getRoomSummary(roomCode: string): OpenRoomSummary | null {
+    const room = this.rooms.get(roomCode.toUpperCase());
+    if (!room) return null;
+    return this.toSummary(room);
+  }
+
+  public listOpenPublicRooms(): OpenRoomSummary[] {
+    const list: OpenRoomSummary[] = [];
+    for (const room of this.rooms.values()) {
+      if (room.isPublic && room.clients.size > 0 && room.state.players.length < MAX_PLAYERS) {
+        list.push(this.toSummary(room));
+      }
+    }
+    return list.sort((a, b) => b.playerCount - a.playerCount);
+  }
+
   public createRoom(
     ws: WebSocket,
     playerName: string,
     format: 'commander' | '1v1',
-    deck?: Deck
+    deck?: Deck,
+    isPublic = true
   ): void {
     this.detachSocket(ws);
     const roomCode = this.generateRoomCode();
@@ -86,6 +104,7 @@ export class RoomManager {
 
     const managed: ManagedRoom = {
       state,
+      isPublic,
       clients: new Map([[playerId, ws]]),
       lastActivityAt: Date.now(),
     };
@@ -127,6 +146,15 @@ export class RoomManager {
               ? { ...p, connected: true, name: playerName.trim() || p.name }
               : p
           ),
+          log: [
+            ...room.state.log,
+            {
+              id: makeId('log'),
+              timestamp: Date.now(),
+              kind: 'system',
+              message: `${existingPlayer.name} reconnected.`,
+            },
+          ],
         };
         if (deck && existingPlayer.library.length === 0 && existingPlayer.battlefield.length === 0) {
           room.state = applyTableAction(room.state, existingPlayerId, {
@@ -175,7 +203,7 @@ export class RoomManager {
           id: makeId('log'),
           timestamp: Date.now(),
           kind: 'system',
-          message: `${newPlayer.name} joined the table.`,
+          message: `${newPlayer.name} joined the table (${room.state.players.length + 1} players seated).`,
         },
       ],
     };
@@ -199,6 +227,51 @@ export class RoomManager {
       state: sanitizeRoomStateForPlayer(room.state, playerId),
     });
     this.broadcastState(room, playerId);
+  }
+
+  public leaveRoom(ws: WebSocket): void {
+    const meta = this.clientMeta.get(ws);
+    if (!meta) return;
+    this.clientMeta.delete(ws);
+
+    const room = this.rooms.get(meta.roomCode);
+    if (!room) return;
+
+    room.clients.delete(meta.playerId);
+    const departing = room.state.players.find((p) => p.id === meta.playerId);
+    const remainingPlayers = room.state.players.filter((p) => p.id !== meta.playerId);
+
+    if (remainingPlayers.length === 0) {
+      this.rooms.delete(meta.roomCode);
+      return;
+    }
+
+    const nextActive =
+      room.state.activePlayerId === meta.playerId
+        ? remainingPlayers[0].id
+        : room.state.activePlayerId;
+
+    room.state = {
+      ...room.state,
+      players: remainingPlayers,
+      activePlayerId: nextActive,
+      arrows: room.state.arrows.filter(
+        (a) => a.fromPlayerId !== meta.playerId && a.toPlayerId !== meta.playerId
+      ),
+      log: departing
+        ? [
+            ...room.state.log,
+            {
+              id: makeId('log'),
+              timestamp: Date.now(),
+              kind: 'system',
+              message: `${departing.name} left the table.`,
+            },
+          ]
+        : room.state.log,
+    };
+    room.lastActivityAt = Date.now();
+    this.broadcastState(room);
   }
 
   public handleAction(ws: WebSocket, action: TableAction): void {
@@ -238,7 +311,7 @@ export class RoomManager {
                 id: makeId('log'),
                 timestamp: Date.now(),
                 kind: 'system',
-                message: `${player.name} disconnected.`,
+                message: `${player.name} disconnected (seat held for reconnect).`,
               },
             ]
           : room.state.log,

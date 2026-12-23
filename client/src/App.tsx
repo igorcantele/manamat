@@ -21,13 +21,43 @@ import { RoomLobbyModal } from './components/Lobby/RoomLobbyModal';
 
 type BuilderTab = 'deck' | 'scan' | 'search' | 'precons' | 'import';
 
+const ACTIVE_SEAT_KEY = 'manamat_active_seat_v1';
+
+interface SavedSeat {
+  roomCode: string;
+  playerId: string;
+  playerName: string;
+}
+
+function loadSavedSeat(): SavedSeat | null {
+  try {
+    const raw = sessionStorage.getItem(ACTIVE_SEAT_KEY);
+    return raw ? (JSON.parse(raw) as SavedSeat) : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveSeat(seat: SavedSeat | null): void {
+  try {
+    if (!seat) sessionStorage.removeItem(ACTIVE_SEAT_KEY);
+    else sessionStorage.setItem(ACTIVE_SEAT_KEY, JSON.stringify(seat));
+  } catch {
+    // ignore
+  }
+}
+
 export function App() {
   const [decks, setDecks] = useState<Deck[]>(() => loadSavedDecks());
-  const [activeDeckId, setActiveDeckId] = useState<string | null>(() => loadSavedDecks()[0]?.id ?? null);
+  const [activeDeckId, setActiveDeckId] = useState<string | null>(
+    () => loadSavedDecks()[0]?.id ?? null
+  );
   const [builderTab, setBuilderTab] = useState<BuilderTab>(() =>
     loadSavedDecks().length > 0 ? 'deck' : 'scan'
   );
-  const [playerName, setPlayerName] = useState<string>(() => loadPlayerName() || 'Planeswalker');
+  const [playerName, setPlayerName] = useState<string>(
+    () => loadPlayerName() || 'Planeswalker'
+  );
 
   // Active Tabletop Session State (either Solo local OR Online WS room)
   const [tableMode, setTableMode] = useState<'none' | 'solo' | 'online'>('none');
@@ -48,27 +78,22 @@ export function App() {
     saveDecks(decks);
   }, [decks]);
 
-  // Check URL query parameter (?room=CODE) for direct invite links
-  useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const code = params.get('room');
-    if (code) {
-      setInitialRoomCode(code.toUpperCase());
-      setLobbyOpen(true);
-    }
-  }, []);
-
-  // Initialize WebSocket client once
+  // Initialize WebSocket client & auto-reclaim seat on page reload if ?room=CODE matches
   useEffect(() => {
     const client = new TabletopWsClient({
       onStatus: setWsStatus,
       onJoined: (code, pid, state) => {
+        const joinedPlayer = state.players.find((p) => p.id === pid);
+        saveSeat({
+          roomCode: code,
+          playerId: pid,
+          playerName: joinedPlayer?.name || loadPlayerName() || 'Planeswalker',
+        });
         setMyPlayerId(pid);
         setRoomState(state);
         setTableMode('online');
         setLobbyOpen(false);
         setLobbyError(null);
-        // Update browser URL cleanly so reload/share works easily
         const url = new URL(window.location.href);
         url.searchParams.set('room', code);
         window.history.replaceState({}, '', url.toString());
@@ -78,9 +103,29 @@ export function App() {
       },
       onError: (msg) => {
         setLobbyError(msg);
+        // If auto-reconnect failed because room expired, show the lobby cleanly
+        setTableMode((cur) => {
+          if (cur === 'none') setLobbyOpen(true);
+          return cur;
+        });
       },
     });
     wsRef.current = client;
+
+    // Check URL query parameter (?room=CODE)
+    const params = new URLSearchParams(window.location.search);
+    const code = params.get('room')?.trim().toUpperCase();
+    if (code) {
+      const prevSeat = loadSavedSeat();
+      if (prevSeat && prevSeat.roomCode === code) {
+        // Seamless auto-reclaim on browser refresh!
+        client.joinRoom(code, prevSeat.playerName, prevSeat.playerId);
+      } else {
+        setInitialRoomCode(code);
+        setLobbyOpen(true);
+      }
+    }
+
     return () => {
       client.disconnect();
     };
@@ -106,12 +151,12 @@ export function App() {
 
   const startSoloSession = (deck: Deck, formatOverride?: 'commander' | '1v1') => {
     wsRef.current?.disconnect();
+    saveSeat(null);
     const pid = makeId('solo');
     const format: 'commander' | '1v1' =
       formatOverride ?? (deck.format === 'standard' ? '1v1' : 'commander');
     let state = createInitialRoomState('SOLO', format, pid, playerName || 'You');
     state = applyTableAction(state, pid, { type: 'LOAD_DECK', deck, resetLife: true });
-    // Auto-draw opening 7 for smooth playtesting!
     state = applyTableAction(state, pid, { type: 'DRAW', count: 7 });
     setMyPlayerId(pid);
     setRoomState(state);
@@ -119,18 +164,26 @@ export function App() {
     setLobbyOpen(false);
   };
 
-  const handleCreateRoom = (name: string, format: 'commander' | '1v1', deck?: Deck) => {
+  const handleCreateRoom = (
+    name: string,
+    format: 'commander' | '1v1',
+    deck?: Deck,
+    isPublic = true
+  ) => {
     setPlayerName(name);
     savePlayerName(name);
     setLobbyError(null);
-    wsRef.current?.createRoom(name, format, deck);
+    wsRef.current?.createRoom(name, format, deck, isPublic);
   };
 
   const handleJoinRoom = (code: string, name: string, deck?: Deck) => {
     setPlayerName(name);
     savePlayerName(name);
     setLobbyError(null);
-    wsRef.current?.joinRoom(code, name, undefined, deck);
+    const prevSeat = loadSavedSeat();
+    const reclaimId =
+      prevSeat && prevSeat.roomCode === code.toUpperCase() ? prevSeat.playerId : undefined;
+    wsRef.current?.joinRoom(code, name, reclaimId, deck);
   };
 
   const handleTableAction = (action: TableAction) => {
@@ -142,7 +195,12 @@ export function App() {
   };
 
   const handleExitTable = () => {
-    wsRef.current?.disconnect();
+    if (tableMode === 'online') {
+      wsRef.current?.leaveAndDisconnect();
+    } else {
+      wsRef.current?.disconnect();
+    }
+    saveSeat(null);
     setTableMode('none');
     setRoomState(null);
     const url = new URL(window.location.href);
@@ -150,25 +208,46 @@ export function App() {
     window.history.replaceState({}, '', url.toString());
   };
 
+  const activeDeck = decks.find((d) => d.id === activeDeckId) ?? decks[0] ?? null;
+
   // Fullscreen Tabletop Mode
   if (tableMode !== 'none' && roomState) {
     return (
-      <TabletopView
-        roomState={roomState}
-        myPlayerId={myPlayerId}
-        isSolo={tableMode === 'solo'}
-        connectionStatus={wsStatus}
-        savedDecks={decks}
-        onSaveDeck={handleSaveDeck}
-        onAction={handleTableAction}
-        onExit={handleExitTable}
-      />
+      <>
+        <TabletopView
+          roomState={roomState}
+          myPlayerId={myPlayerId}
+          isSolo={tableMode === 'solo'}
+          connectionStatus={wsStatus}
+          savedDecks={decks}
+          onSaveDeck={handleSaveDeck}
+          onAction={handleTableAction}
+          onOpenOnlineLobby={() => {
+            setLobbyDeckId(activeDeck?.id ?? null);
+            setLobbyError(null);
+            setLobbyOpen(true);
+          }}
+          onExit={handleExitTable}
+        />
+        {lobbyOpen && (
+          <RoomLobbyModal
+            decks={decks}
+            defaultDeckId={lobbyDeckId ?? activeDeckId}
+            initialRoomCode={initialRoomCode}
+            initialPlayerName={playerName}
+            errorMessage={lobbyError}
+            connecting={wsStatus === 'connecting'}
+            onCreateRoom={handleCreateRoom}
+            onJoinRoom={handleJoinRoom}
+            onPlaySolo={startSoloSession}
+            onClose={() => setLobbyOpen(false)}
+          />
+        )}
+      </>
     );
   }
 
   // Deck Workshop & Main Landing Shell
-  const activeDeck = decks.find((d) => d.id === activeDeckId) ?? decks[0] ?? null;
-
   return (
     <div className="flex min-h-screen flex-col bg-[#0a0d14] text-slate-100">
       {/* Global Top Bar */}

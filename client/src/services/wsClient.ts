@@ -15,9 +15,18 @@ export interface RoomConnectionCallbacks {
   onError: (message: string) => void;
 }
 
+interface ActiveSessionInfo {
+  roomCode: string;
+  playerId: string;
+  playerName: string;
+}
+
 export class TabletopWsClient {
   private ws: WebSocket | null = null;
   private pingTimer: number | null = null;
+  private reconnectTimer: number | null = null;
+  private intentionalClose = false;
+  private session: ActiveSessionInfo | null = null;
   private callbacks: RoomConnectionCallbacks;
 
   constructor(callbacks: RoomConnectionCallbacks) {
@@ -29,8 +38,27 @@ export class TabletopWsClient {
     return `${proto}//${window.location.host}/ws`;
   }
 
-  private connectAndSend(initialMessage: ClientWsMessage): void {
-    this.disconnect();
+  private clearTimers() {
+    if (this.pingTimer) {
+      clearInterval(this.pingTimer);
+      this.pingTimer = null;
+    }
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+  }
+
+  private connectAndSend(initialMessage: ClientWsMessage, playerNameForSession?: string): void {
+    this.intentionalClose = true;
+    this.clearTimers();
+    if (this.ws) {
+      const prev = this.ws;
+      this.ws = null;
+      prev.close();
+    }
+
+    this.intentionalClose = false;
     this.callbacks.onStatus('connecting');
 
     const ws = new WebSocket(this.getWsUrl());
@@ -43,7 +71,7 @@ export class TabletopWsClient {
         if (ws.readyState === WebSocket.OPEN) {
           ws.send(JSON.stringify({ type: 'PING' }));
         }
-      }, 25000);
+      }, 20000);
     };
 
     ws.onmessage = (event) => {
@@ -51,6 +79,15 @@ export class TabletopWsClient {
         const msg = JSON.parse(String(event.data)) as ServerWsMessage;
         switch (msg.type) {
           case 'ROOM_JOINED':
+            this.session = {
+              roomCode: msg.roomCode,
+              playerId: msg.playerId,
+              playerName:
+                playerNameForSession ??
+                this.session?.playerName ??
+                msg.state.players.find((p) => p.id === msg.playerId)?.name ??
+                'Planeswalker',
+            };
             this.callbacks.onJoined(msg.roomCode, msg.playerId, msg.state);
             break;
           case 'STATE_UPDATE':
@@ -68,8 +105,9 @@ export class TabletopWsClient {
     };
 
     ws.onerror = () => {
-      this.callbacks.onStatus('error');
-      this.callbacks.onError('WebSocket connection error. Make sure the ManaMat server is running.');
+      if (!this.intentionalClose) {
+        this.callbacks.onStatus('error');
+      }
     };
 
     ws.onclose = () => {
@@ -77,14 +115,34 @@ export class TabletopWsClient {
         clearInterval(this.pingTimer);
         this.pingTimer = null;
       }
-      if (this.ws === ws) {
+      if (this.ws !== ws) return;
+      this.ws = null;
+
+      if (!this.intentionalClose && this.session) {
+        this.callbacks.onStatus('connecting');
+        const snap = this.session;
+        this.reconnectTimer = window.setTimeout(() => {
+          if (!this.intentionalClose && this.session) {
+            this.joinRoom(snap.roomCode, snap.playerName, snap.playerId);
+          }
+        }, 1800);
+      } else {
         this.callbacks.onStatus('disconnected');
       }
     };
   }
 
-  public createRoom(playerName: string, format: 'commander' | '1v1', deck?: Deck): void {
-    this.connectAndSend({ type: 'CREATE_ROOM', playerName, format, deck });
+  public createRoom(
+    playerName: string,
+    format: 'commander' | '1v1',
+    deck?: Deck,
+    isPublic = true
+  ): void {
+    this.session = null;
+    this.connectAndSend(
+      { type: 'CREATE_ROOM', playerName, format, deck, isPublic },
+      playerName
+    );
   }
 
   public joinRoom(
@@ -93,7 +151,10 @@ export class TabletopWsClient {
     playerId?: string,
     deck?: Deck
   ): void {
-    this.connectAndSend({ type: 'JOIN_ROOM', roomCode, playerName, playerId, deck });
+    this.connectAndSend(
+      { type: 'JOIN_ROOM', roomCode, playerName, playerId, deck },
+      playerName
+    );
   }
 
   public sendAction(action: TableAction): void {
@@ -102,11 +163,17 @@ export class TabletopWsClient {
     }
   }
 
-  public disconnect(): void {
-    if (this.pingTimer) {
-      clearInterval(this.pingTimer);
-      this.pingTimer = null;
+  public leaveAndDisconnect(): void {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify({ type: 'LEAVE_ROOM' } satisfies ClientWsMessage));
     }
+    this.disconnect();
+  }
+
+  public disconnect(): void {
+    this.intentionalClose = true;
+    this.session = null;
+    this.clearTimers();
     if (this.ws) {
       const old = this.ws;
       this.ws = null;
