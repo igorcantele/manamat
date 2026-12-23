@@ -280,6 +280,7 @@ export interface PreconSummary {
   releaseDate: string;
   source: 'mtgjson' | 'builtin';
   description?: string;
+  commanders?: string[];
 }
 
 export interface ParsedDeckLine {

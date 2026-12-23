@@ -6,6 +6,7 @@ import {
   type PreconSummary,
 } from '../../shared/src/index.js';
 import { BUILTIN_PRECONS, getBuiltinPreconPayload } from './builtinPrecons.js';
+import { normalizeSearchText, PRECON_COMMANDER_INDEX } from './preconIndex.js';
 
 interface MtgjsonDeckListItem {
   code: string;
@@ -39,6 +40,8 @@ interface MtgjsonDeckResponse {
 
 let cachedMtgjsonList: { fetchedAt: number; items: PreconSummary[] } | null = null;
 const cachedPreconDecks = new Map<string, { fetchedAt: number; payload: ImportedDeckPayload }>();
+const cachedDeckCommanders = new Map<string, string[]>();
+const cachedCommanderQuery = new Map<string, { fetchedAt: number; matches: Array<{ fileName: string; commanders: string[] }> }>();
 const CACHE_TTL_MS = 1000 * 60 * 60 * 6; // 6 hours
 
 const FETCH_HEADERS = {
@@ -81,7 +84,10 @@ async function fetchTextWithTimeout(url: string, timeoutMs = 12000): Promise<str
 }
 
 async function loadAllPrecons(): Promise<{ items: PreconSummary[]; online: boolean }> {
-  const builtins = BUILTIN_PRECONS.map((p) => p.summary);
+  const builtins = BUILTIN_PRECONS.map((p) => ({
+    ...p.summary,
+    commanders: PRECON_COMMANDER_INDEX[p.summary.fileName],
+  }));
   if (cachedMtgjsonList && Date.now() - cachedMtgjsonList.fetchedAt < CACHE_TTL_MS) {
     return { items: [...builtins, ...cachedMtgjsonList.items], online: true };
   }
@@ -99,6 +105,7 @@ async function loadAllPrecons(): Promise<{ items: PreconSummary[]; online: boole
         type: d.type,
         releaseDate: d.releaseDate,
         source: 'mtgjson' as const,
+        commanders: PRECON_COMMANDER_INDEX[d.fileName] ?? cachedDeckCommanders.get(d.fileName),
       }))
       .sort((a, b) => (b.releaseDate || '').localeCompare(a.releaseDate || ''));
 
@@ -107,6 +114,79 @@ async function loadAllPrecons(): Promise<{ items: PreconSummary[]; online: boole
   } catch {
     return { items: builtins, online: false };
   }
+}
+
+/**
+ * Dynamic fallback: when a user searches a commander name not in PRECON_COMMANDER_INDEX,
+ * look up matching commanders on Scryfall, grab their precon set codes, and inspect the
+ * corresponding MTGJSON Commander decks to find the exact precon(s).
+ */
+async function findPreconsByCommanderViaScryfall(
+  query: string,
+  allPrecons: PreconSummary[]
+): Promise<Map<string, string[]>> {
+  const normQ = normalizeSearchText(query);
+  const resultMap = new Map<string, string[]>();
+  if (normQ.length < 3) return resultMap;
+
+  const cached = cachedCommanderQuery.get(normQ);
+  if (cached && Date.now() - cached.fetchedAt < CACHE_TTL_MS) {
+    for (const m of cached.matches) resultMap.set(m.fileName, m.commanders);
+    return resultMap;
+  }
+
+  try {
+    interface ScryfallMiniCard {
+      name: string;
+      set: string;
+    }
+    const sf = await fetchJsonWithTimeout<{ data?: ScryfallMiniCard[] }>(
+      `https://api.scryfall.com/cards/search?q=${encodeURIComponent(`${query} is:commander`)}&unique=prints`,
+      5000
+    );
+    const cards = sf.data ?? [];
+    if (cards.length === 0) return resultMap;
+
+    const matchingSetCodes = new Set(cards.map((c) => c.set.toUpperCase()));
+    const candidateDecks = allPrecons
+      .filter(
+        (d) =>
+          d.source === 'mtgjson' &&
+          matchingSetCodes.has(d.code.toUpperCase()) &&
+          (d.type.toLowerCase().includes('commander') || d.type.toLowerCase().includes('brawl'))
+      )
+      .slice(0, 10);
+
+    const foundList: Array<{ fileName: string; commanders: string[] }> = [];
+
+    await Promise.all(
+      candidateDecks.map(async (deck) => {
+        try {
+          let cmdNames = cachedDeckCommanders.get(deck.fileName);
+          if (!cmdNames) {
+            const deckJson = await fetchJsonWithTimeout<MtgjsonDeckResponse>(
+              `https://mtgjson.com/api/v5/decks/${encodeURIComponent(deck.fileName)}.json`,
+              5000
+            );
+            cmdNames = (deckJson.data.commander ?? []).map((c) => c.name);
+            cachedDeckCommanders.set(deck.fileName, cmdNames);
+          }
+          if (cmdNames.some((n) => normalizeSearchText(n).includes(normQ))) {
+            resultMap.set(deck.fileName, cmdNames);
+            foundList.push({ fileName: deck.fileName, commanders: cmdNames });
+          }
+        } catch {
+          // ignore individual deck timeout
+        }
+      })
+    );
+
+    cachedCommanderQuery.set(normQ, { fetchedAt: Date.now(), matches: foundList });
+  } catch {
+    // Scryfall 404 or timeout — ignore gracefully
+  }
+
+  return resultMap;
 }
 
 function isSafeExternalUrl(raw: string): URL | null {
@@ -276,27 +356,56 @@ async function importFromScryfallDeck(deckId: string, originalUrl: string): Prom
 export function createImportRouter(): Router {
   const router = Router();
 
-  // List available precons (built-in + MTGJSON catalog)
+  // List available precons (built-in + MTGJSON catalog + commander-name search)
   router.get('/precons', async (req, res) => {
-    const q = String(req.query.q ?? '').trim().toLowerCase();
+    const rawQ = String(req.query.q ?? '').trim();
+    const q = normalizeSearchText(rawQ);
     const typeFilter = String(req.query.type ?? '').trim().toLowerCase();
     const limit = Math.min(200, Math.max(10, parseInt(String(req.query.limit ?? '60'), 10) || 60));
 
     const { items, online } = await loadAllPrecons();
     const types = Array.from(new Set(items.map((i) => i.type))).sort();
 
-    let filtered = items;
+    let filtered = items.map((item) => ({
+      ...item,
+      commanders: item.commanders ?? cachedDeckCommanders.get(item.fileName),
+    }));
+
     if (typeFilter && typeFilter !== 'all') {
       filtered = filtered.filter((i) => i.type.toLowerCase().includes(typeFilter));
+    } else if (!q) {
+      // On default unfiltered browse, keep playable Commander & Starter decks up front instead of Secret Lair promo drops
+      filtered = filtered.filter((i) => !i.type.toLowerCase().includes('secret lair'));
     }
+
     if (q) {
-      filtered = filtered.filter(
-        (i) =>
-          i.name.toLowerCase().includes(q) ||
-          i.code.toLowerCase().includes(q) ||
-          i.type.toLowerCase().includes(q) ||
-          (i.releaseDate && i.releaseDate.includes(q))
-      );
+      const directMatches = filtered.filter((i) => {
+        const haystack = [
+          i.name,
+          i.code,
+          i.type,
+          i.releaseDate,
+          i.description ?? '',
+          ...(i.commanders ?? []),
+        ]
+          .map(normalizeSearchText)
+          .join(' ');
+        return haystack.includes(q);
+      });
+
+      if (directMatches.length < 4 && online && q.length >= 3) {
+        const dynamicMatches = await findPreconsByCommanderViaScryfall(rawQ, filtered);
+        const existingFiles = new Set(directMatches.map((d) => d.fileName));
+        for (const item of filtered) {
+          const matchedCmds = dynamicMatches.get(item.fileName);
+          if (matchedCmds && !existingFiles.has(item.fileName)) {
+            directMatches.unshift({ ...item, commanders: matchedCmds });
+            existingFiles.add(item.fileName);
+          }
+        }
+      }
+
+      filtered = directMatches;
     }
 
     res.json({

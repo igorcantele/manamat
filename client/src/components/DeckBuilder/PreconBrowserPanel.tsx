@@ -6,6 +6,7 @@ import {
   Sparkles,
   Calendar,
   Package,
+  Crown,
   AlertCircle,
 } from 'lucide-react';
 import type { Deck, ImportedDeckPayload, PreconSummary } from '@shared/types';
@@ -132,7 +133,7 @@ export const PreconBrowserPanel: React.FC<PreconBrowserPanelProps> = ({
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search official precons (e.g. Eldrazi, Bloomburrow, Fallout, Draconic, Starter)..."
+            placeholder="Search by precon name, set, or commander (e.g. Éowyn, Sauron, Eldrazi, Bloomburrow, Fallout)..."
             className="w-full rounded-lg border border-slate-700 bg-slate-950 py-2 pr-3 pl-9 text-xs text-slate-100 placeholder:text-slate-500 focus:border-amber-500 focus:outline-none"
           />
         </div>
@@ -230,6 +231,12 @@ export const PreconBrowserPanel: React.FC<PreconBrowserPanelProps> = ({
                   <h4 className="mt-2 text-sm font-bold text-slate-100 leading-snug">
                     {precon.name}
                   </h4>
+                  {precon.commanders && precon.commanders.length > 0 && (
+                    <p className="mt-1 flex items-center gap-1 text-[11px] font-medium text-amber-300/90">
+                      <Crown className="h-3 w-3 shrink-0" />
+                      <span className="truncate">{precon.commanders.join(' / ')}</span>
+                    </p>
+                  )}
                   {precon.description && (
                     <p className="mt-1 text-[11px] leading-relaxed text-slate-400">
                       {precon.description}
