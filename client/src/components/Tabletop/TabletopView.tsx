@@ -22,6 +22,14 @@ import {
   Send,
   FolderOpen,
   Keyboard,
+  ChevronDown,
+  ChevronUp,
+  GripVertical,
+  GripHorizontal,
+  Move,
+  PanelRight,
+  Package,
+  Link2,
 } from 'lucide-react';
 import {
   PHASES,
@@ -44,6 +52,7 @@ import {
   ScryPeekModal,
   TokenModal,
   ZoneBrowserModal,
+  type LoadDeckTab,
 } from './TableModals';
 
 interface TabletopViewProps {
@@ -52,6 +61,7 @@ interface TabletopViewProps {
   isSolo: boolean;
   connectionStatus: string;
   savedDecks: Deck[];
+  onSaveDeck: (deck: Deck) => void;
   onAction: (action: TableAction) => void;
   onExit: () => void;
 }
@@ -71,11 +81,20 @@ export const TabletopView: React.FC<TabletopViewProps> = ({
   isSolo,
   connectionStatus,
   savedDecks,
+  onSaveDeck,
   onAction,
   onExit,
 }) => {
   const myPlayer = roomState.players.find((p) => p.id === myPlayerId) ?? roomState.players[0];
   const opponents = roomState.players.filter((p) => p.id !== myPlayer.id);
+  const hasAnyCards =
+    myPlayer.library.length +
+      myPlayer.hand.length +
+      myPlayer.battlefield.length +
+      myPlayer.graveyard.length +
+      myPlayer.exile.length +
+      myPlayer.command.length >
+    0;
 
   // Selection, Hover Inspector, Context Menu
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -94,7 +113,7 @@ export const TabletopView: React.FC<TabletopViewProps> = ({
   const [showTokens, setShowTokens] = useState(false);
   const [showDice, setShowDice] = useState(false);
   const [showCounters, setShowCounters] = useState(false);
-  const [showLoadDeck, setShowLoadDeck] = useState(false);
+  const [showLoadDeckTab, setShowLoadDeckTab] = useState<LoadDeckTab | null>(null);
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [scryCount, setScryCount] = useState<number | null>(null);
   const [zoneBrowser, setZoneBrowser] = useState<{
@@ -104,8 +123,15 @@ export const TabletopView: React.FC<TabletopViewProps> = ({
   } | null>(null);
   const [expandedOppId, setExpandedOppId] = useState<string | null>(null);
   const [showSidebar, setShowSidebar] = useState(true);
+  const [sidebarWidth, setSidebarWidth] = useState(330);
+  const [inspectorHeight, setInspectorHeight] = useState(270);
+  const [inspectorCollapsed, setInspectorCollapsed] = useState(false);
+  const [chatOnlyFilter, setChatOnlyFilter] = useState(false);
+  const [chatFloating, setChatFloating] = useState(false);
+  const [floatBox, setFloatBox] = useState({ x: 40, y: 80, w: 380, h: 420 });
   const [copiedLink, setCopiedLink] = useState(false);
   const [chatText, setChatText] = useState('');
+  const logEndRef = useRef<HTMLDivElement | null>(null);
 
   // Target Arrow Drawing Mode
   const [arrowMode, setArrowMode] = useState(false);
@@ -453,6 +479,217 @@ export const TabletopView: React.FC<TabletopViewProps> = ({
     setTimeout(() => setCopiedLink(false), 2000);
   };
 
+  // Auto-scroll log/chat to newest entry
+  useEffect(() => {
+    logEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [roomState.log.length, chatFloating, chatOnlyFilter]);
+
+  // Drag left border of right sidebar to resize width smoothly
+  const startSidebarWidthDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = sidebarWidth;
+    const onMove = (ev: PointerEvent) => {
+      const next = Math.max(240, Math.min(Math.min(620, window.innerWidth - 280), startW + (startX - ev.clientX)));
+      setSidebarWidth(next);
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  // Drag horizontal splitter between Card Preview and Chat/Log
+  const startInspectorSplitDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const startY = e.clientY;
+    const startH = inspectorHeight;
+    const onMove = (ev: PointerEvent) => {
+      const next = Math.max(110, Math.min(window.innerHeight - 240, startH + (ev.clientY - startY)));
+      setInspectorHeight(next);
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  // Drag floating chat header to move anywhere on screen
+  const startFloatingChatDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    if ((e.target as HTMLElement).closest('button')) return;
+    e.preventDefault();
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const origX = floatBox.x;
+    const origY = floatBox.y;
+    const onMove = (ev: PointerEvent) => {
+      setFloatBox((prev) => ({
+        ...prev,
+        x: Math.max(8, Math.min(window.innerWidth - 160, origX + (ev.clientX - startX))),
+        y: Math.max(44, Math.min(window.innerHeight - 80, origY + (ev.clientY - startY))),
+      }));
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  // Drag floating chat bottom-right corner to resize width & height
+  const startFloatingChatResize = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const origW = floatBox.w;
+    const origH = floatBox.h;
+    const onMove = (ev: PointerEvent) => {
+      setFloatBox((prev) => ({
+        ...prev,
+        w: Math.max(260, Math.min(window.innerWidth - prev.x - 12, origW + (ev.clientX - startX))),
+        h: Math.max(220, Math.min(window.innerHeight - prev.y - 12, origH + (ev.clientY - startY))),
+      }));
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  const visibleLogEntries = (chatOnlyFilter
+    ? roomState.log.filter((e) => e.kind === 'chat' || e.kind === 'dice')
+    : roomState.log
+  ).slice(-80);
+
+  const renderChatPanelContent = (isFloating: boolean) => (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div
+        onPointerDown={isFloating ? startFloatingChatDrag : undefined}
+        className={`flex items-center justify-between gap-2 border-b border-slate-800/90 bg-slate-900/90 px-3 py-2 text-xs font-bold text-slate-200 ${
+          isFloating ? 'cursor-move' : ''
+        }`}
+      >
+        <span className="flex items-center gap-1.5 truncate">
+          {isFloating ? (
+            <Move className="h-3.5 w-3.5 text-amber-400 shrink-0" />
+          ) : (
+            <BookOpen className="h-3.5 w-3.5 text-amber-400 shrink-0" />
+          )}
+          <span>Table Log & Chat</span>
+          <span className="text-[11px] font-normal text-slate-400">
+            ({visibleLogEntries.length})
+          </span>
+        </span>
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            onClick={() => setChatOnlyFilter((v) => !v)}
+            className={`rounded px-2 py-0.5 text-[10px] font-semibold transition ${
+              chatOnlyFilter
+                ? 'bg-amber-500 text-slate-950'
+                : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+            }`}
+            title="Toggle between All Game Actions and Chat/Dice Only"
+          >
+            {chatOnlyFilter ? 'Chat/Dice' : 'All'}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              if (!isFloating) {
+                setFloatBox({
+                  x: Math.max(24, window.innerWidth - 420),
+                  y: 72,
+                  w: Math.max(360, sidebarWidth),
+                  h: Math.min(520, window.innerHeight - 160),
+                });
+                setChatFloating(true);
+              } else {
+                setChatFloating(false);
+                setShowSidebar(true);
+              }
+            }}
+            className="flex items-center gap-1 rounded bg-slate-800 px-2 py-0.5 text-[10px] font-semibold text-amber-300 hover:bg-slate-700"
+            title={isFloating ? 'Dock chat back to right sidebar' : 'Pop out into a movable floating chat window'}
+          >
+            {isFloating ? (
+              <>
+                <PanelRight className="h-3 w-3" />
+                Dock
+              </>
+            ) : (
+              <>
+                <Move className="h-3 w-3" />
+                Float
+              </>
+            )}
+          </button>
+        </div>
+      </div>
+
+      <div className="flex-1 space-y-1.5 overflow-y-auto p-3 text-[13px] leading-relaxed select-text">
+        {visibleLogEntries.length === 0 ? (
+          <div className="py-8 text-center text-xs text-slate-500">
+            {chatOnlyFilter ? 'No chat or dice rolls yet.' : 'Table log is empty.'}
+          </div>
+        ) : (
+          visibleLogEntries.map((entry) => (
+            <div
+              key={entry.id}
+              className={`rounded-lg px-2.5 py-1.5 ${
+                entry.kind === 'dice'
+                  ? 'border border-amber-500/35 bg-amber-500/15 text-amber-100'
+                  : entry.kind === 'chat'
+                    ? 'border border-slate-700/80 bg-slate-800/90 text-white'
+                    : entry.kind === 'system'
+                      ? 'bg-sky-950/35 text-sky-200'
+                      : 'text-slate-300'
+              }`}
+            >
+              {entry.playerName && (
+                <span className="font-bold text-amber-300">{entry.playerName}: </span>
+              )}
+              <span className="break-words">{entry.message}</span>
+            </div>
+          ))
+        )}
+        <div ref={logEndRef} />
+      </div>
+
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (!chatText.trim()) return;
+          onAction({ type: 'CHAT', text: chatText });
+          setChatText('');
+        }}
+        className="flex gap-1.5 border-t border-slate-800 bg-slate-950 p-2.5"
+      >
+        <input
+          type="text"
+          value={chatText}
+          onChange={(e) => setChatText(e.target.value)}
+          placeholder="Chat or declare trigger..."
+          className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-slate-100 placeholder:text-slate-500 focus:border-amber-500 focus:outline-none"
+        />
+        <button
+          type="submit"
+          className="rounded-lg bg-amber-500 px-3 text-slate-950 hover:bg-amber-400"
+        >
+          <Send className="h-4 w-4" />
+        </button>
+      </form>
+    </div>
+  );
+
   const activeTurnPlayer = roomState.players.find((p) => p.id === roomState.activePlayerId);
   const myCardWidth = opponents.length > 0 ? 88 : 104;
   const oppCardWidth = opponents.length >= 2 && !expandedOppId ? 62 : 78;
@@ -583,12 +820,16 @@ export const TabletopView: React.FC<TabletopViewProps> = ({
           )}
           <button
             type="button"
-            onClick={() => setShowLoadDeck(true)}
-            className="flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-slate-300 hover:bg-slate-800"
-            title="Load / Switch Deck"
+            onClick={() => setShowLoadDeckTab(savedDecks.length > 0 ? 'saved' : 'precons')}
+            className={`flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold transition ${
+              !hasAnyCards
+                ? 'border-amber-400 bg-amber-500 text-slate-950 shadow shadow-amber-500/30 animate-pulse'
+                : 'border-slate-700 bg-slate-900 text-slate-200 hover:bg-slate-800'
+            }`}
+            title="Load, Switch, or Import a Deck"
           >
             <FolderOpen className="h-3.5 w-3.5" />
-            <span className="hidden lg:inline">Deck</span>
+            <span>{hasAnyCards ? 'Switch Deck' : 'Load Deck'}</span>
           </button>
           <button
             type="button"
@@ -784,16 +1025,69 @@ export const TabletopView: React.FC<TabletopViewProps> = ({
               onPointerDown={handleMatPointerDown}
               className="playmat-surface relative flex-1 overflow-hidden"
             >
-              {/* Subtle Playmat Guide Hint when empty */}
-              {myPlayer.battlefield.length === 0 && (
-                <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center opacity-45">
-                  <p className="font-display text-lg tracking-widest text-amber-300/70">
-                    {myPlayer.deckName || 'YOUR PLAYMAT'}
-                  </p>
-                  <p className="mt-1 text-xs text-slate-400">
-                    Drag cards from your hand here · Click any permanent to Tap/Untap · Right-click for counters & zones
-                  </p>
+              {/* Empty Seat: Prominent Load/Import Deck Picker OR Subtle Playmat Hint */}
+              {!hasAnyCards ? (
+                <div
+                  onPointerDown={(e) => e.stopPropagation()}
+                  className="absolute inset-0 z-20 flex items-center justify-center p-4"
+                >
+                  <div className="flex max-w-md flex-col items-center gap-3 rounded-2xl border border-amber-500/40 bg-slate-950/90 p-5 text-center shadow-2xl backdrop-blur-sm">
+                    <div className="rounded-full bg-amber-500/15 p-3 text-amber-400">
+                      <FolderOpen className="h-6 w-6" />
+                    </div>
+                    <div>
+                      <h3 className="text-sm font-bold text-slate-100">
+                        No Deck Loaded In Your Seat
+                      </h3>
+                      <p className="mt-1 text-xs text-slate-400">
+                        Pick one of your saved decks, browse official precons (like Riders of Rohan / Éowyn), or import a decklist right here.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap justify-center gap-2">
+                      {savedDecks.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setShowLoadDeckTab('saved')}
+                          className="flex items-center gap-1.5 rounded-lg bg-amber-500 px-3.5 py-2 text-xs font-bold text-slate-950 hover:bg-amber-400"
+                        >
+                          <FolderOpen className="h-3.5 w-3.5" />
+                          My Decks ({savedDecks.length})
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setShowLoadDeckTab('precons')}
+                        className={`flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-bold ${
+                          savedDecks.length === 0
+                            ? 'bg-amber-500 text-slate-950 hover:bg-amber-400'
+                            : 'border border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700'
+                        }`}
+                      >
+                        <Package className="h-3.5 w-3.5" />
+                        Official Precons
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowLoadDeckTab('import')}
+                        className="flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3.5 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-700"
+                      >
+                        <Link2 className="h-3.5 w-3.5" />
+                        Import URL / List
+                      </button>
+                    </div>
+                  </div>
                 </div>
+              ) : (
+                myPlayer.battlefield.length === 0 && (
+                  <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center opacity-45">
+                    <p className="font-display text-lg tracking-widest text-amber-300/70">
+                      {myPlayer.deckName || 'YOUR PLAYMAT'}
+                    </p>
+                    <p className="mt-1 text-xs text-slate-400">
+                      Drag cards from your hand here · Click any permanent to Tap/Untap · Right-click for counters & zones
+                    </p>
+                  </div>
+                )
               )}
 
               {/* Floating Batch Selection Toolbar */}
@@ -1426,79 +1720,111 @@ export const TabletopView: React.FC<TabletopViewProps> = ({
           </div>
         </div>
 
-        {/* Collapsible Right Sidebar: Card Zoom Inspector + Action Log / Chat */}
+        {/* Collapsible & Resizable Right Sidebar: Card Zoom Inspector + Action Log / Chat */}
         {showSidebar && (
-          <aside className="hidden md:flex w-72 xl:w-80 shrink-0 flex-col border-l border-slate-800/90 bg-slate-950/95">
-            {/* Inspector */}
-            <div className="border-b border-slate-800 p-3">
-              <CardPreviewPane
-                card={hovered.card}
-                initialFlipped={hovered.flipped}
-                hidden={hovered.hidden}
-              />
+          <aside
+            style={{ width: `${sidebarWidth}px` }}
+            className="relative flex shrink-0 flex-col border-l border-slate-800/90 bg-slate-950/95"
+          >
+            {/* Draggable Left Border Resize Handle */}
+            <div
+              onPointerDown={startSidebarWidthDrag}
+              title="Drag left or right to resize sidebar width"
+              className="group absolute inset-y-0 -left-1.5 z-30 flex w-3 cursor-col-resize items-center justify-center"
+            >
+              <div className="h-full w-0.5 bg-transparent transition group-hover:bg-amber-400" />
+              <div className="absolute rounded-full border border-slate-700 bg-slate-900 p-0.5 text-slate-400 shadow group-hover:border-amber-400 group-hover:text-amber-300">
+                <GripVertical className="h-3.5 w-3.5" />
+              </div>
             </div>
 
-            {/* Action Log & Table Chat */}
-            <div className="flex min-h-0 flex-1 flex-col">
-              <div className="flex items-center justify-between border-b border-slate-800/80 px-3 py-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                <span className="flex items-center gap-1.5">
-                  <BookOpen className="h-3.5 w-3.5 text-amber-400" />
-                  Table Log & Chat
-                </span>
-                <span className="text-[10px] font-normal text-slate-500">
-                  {roomState.log.length}
-                </span>
-              </div>
-
-              <div className="flex-1 space-y-1.5 overflow-y-auto p-2.5 text-[11px]">
-                {roomState.log.slice(-60).map((entry) => (
-                  <div
-                    key={entry.id}
-                    className={`rounded-lg px-2 py-1 leading-snug ${
-                      entry.kind === 'dice'
-                        ? 'border border-amber-500/30 bg-amber-500/10 text-amber-200'
-                        : entry.kind === 'chat'
-                          ? 'bg-slate-800/80 text-slate-100'
-                          : entry.kind === 'system'
-                            ? 'text-sky-300/90'
-                            : 'text-slate-400'
-                    }`}
-                  >
-                    {entry.playerName && (
-                      <span className="font-bold text-slate-200">{entry.playerName} </span>
-                    )}
-                    <span>{entry.message}</span>
-                  </div>
-                ))}
-              </div>
-
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  if (!chatText.trim()) return;
-                  onAction({ type: 'CHAT', text: chatText });
-                  setChatText('');
-                }}
-                className="flex gap-1.5 border-t border-slate-800 p-2"
-              >
-                <input
-                  type="text"
-                  value={chatText}
-                  onChange={(e) => setChatText(e.target.value)}
-                  placeholder="Chat or declare trigger..."
-                  className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:border-amber-500 focus:outline-none"
-                />
+            {/* Collapsible & Height-Resizable Card Inspector */}
+            <div className="flex shrink-0 flex-col border-b border-slate-800">
+              <div className="flex items-center justify-between bg-slate-900/70 px-3 py-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                <span>Card Inspector</span>
                 <button
-                  type="submit"
-                  className="rounded-lg bg-amber-500 px-2.5 text-slate-950 hover:bg-amber-400"
+                  type="button"
+                  onClick={() => setInspectorCollapsed((v) => !v)}
+                  className="flex items-center gap-1 rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-semibold text-slate-300 hover:bg-slate-700"
                 >
-                  <Send className="h-3.5 w-3.5" />
+                  {inspectorCollapsed ? (
+                    <>
+                      <ChevronDown className="h-3 w-3" /> Show
+                    </>
+                  ) : (
+                    <>
+                      <ChevronUp className="h-3 w-3" /> Hide
+                    </>
+                  )}
                 </button>
-              </form>
+              </div>
+              {!inspectorCollapsed && (
+                <div
+                  style={{ height: chatFloating ? 'auto' : `${inspectorHeight}px` }}
+                  className="overflow-y-auto p-3"
+                >
+                  <CardPreviewPane
+                    card={hovered.card}
+                    initialFlipped={hovered.flipped}
+                    hidden={hovered.hidden}
+                  />
+                </div>
+              )}
             </div>
+
+            {/* Horizontal Resize Splitter (only when Inspector is open and Chat is docked) */}
+            {!inspectorCollapsed && !chatFloating && (
+              <div
+                onPointerDown={startInspectorSplitDrag}
+                title="Drag up or down to resize Card Inspector vs Chat"
+                className="group flex h-2.5 shrink-0 cursor-row-resize items-center justify-center border-b border-slate-800 bg-slate-900/80 hover:bg-amber-500/20"
+              >
+                <GripHorizontal className="h-3.5 w-3.5 text-slate-500 group-hover:text-amber-300" />
+              </div>
+            )}
+
+            {/* Docked Chat & Log Panel (or notice when popped out) */}
+            {!chatFloating ? (
+              renderChatPanelContent(false)
+            ) : (
+              <div className="flex flex-1 flex-col items-center justify-center gap-2 p-4 text-center text-xs text-slate-500">
+                <Move className="h-5 w-5 text-amber-400/70" />
+                <p>Chat is floating on the table.</p>
+                <button
+                  type="button"
+                  onClick={() => setChatFloating(false)}
+                  className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-semibold text-amber-300 hover:bg-slate-800"
+                >
+                  Dock Chat Back Here
+                </button>
+              </div>
+            )}
           </aside>
         )}
       </div>
+
+      {/* Movable & Resizable Floating Chat Window */}
+      {chatFloating && (
+        <div
+          style={{
+            left: `${floatBox.x}px`,
+            top: `${floatBox.y}px`,
+            width: `${floatBox.w}px`,
+            height: `${floatBox.h}px`,
+          }}
+          className="fixed z-40 flex flex-col overflow-hidden rounded-2xl border border-amber-500/40 bg-slate-950/95 shadow-2xl backdrop-blur-md"
+        >
+          {renderChatPanelContent(true)}
+          {/* Bottom-right corner resize handle */}
+          <div
+            onPointerDown={startFloatingChatResize}
+            title="Drag corner to resize chat window"
+            className="absolute right-0 bottom-0 h-4 w-4 cursor-nwse-resize"
+          >
+            <div className="absolute right-1 bottom-1 h-2 w-2 border-r-2 border-b-2 border-amber-400/70" />
+          </div>
+        </div>
+      )}
 
       {/* Live Targeting Arrows SVG Overlay */}
       {(renderedArrows.length > 0 || arrowDraft) && (
@@ -1597,11 +1923,18 @@ export const TabletopView: React.FC<TabletopViewProps> = ({
         />
       )}
 
-      {showLoadDeck && (
+      {showLoadDeckTab && (
         <LoadDeckModal
           decks={savedDecks}
-          onSelect={(deck, resetLife) => onAction({ type: 'LOAD_DECK', deck, resetLife })}
-          onClose={() => setShowLoadDeck(false)}
+          initialTab={showLoadDeckTab}
+          onSaveDeck={onSaveDeck}
+          onSelect={(deck, resetLife, drawSeven) => {
+            onAction({ type: 'LOAD_DECK', deck, resetLife });
+            if (drawSeven) {
+              onAction({ type: 'DRAW', count: 7 });
+            }
+          }}
+          onClose={() => setShowLoadDeckTab(null)}
         />
       )}
 

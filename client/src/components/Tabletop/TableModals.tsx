@@ -14,6 +14,9 @@ import {
   ArrowUp,
   ArrowDown,
   RefreshCw,
+  FolderOpen,
+  Package,
+  Link2,
 } from 'lucide-react';
 import type {
   CardDefinition,
@@ -26,6 +29,8 @@ import type {
 } from '@shared/types';
 import { makeId } from '@shared/tableEngine';
 import { fetchScryfallCardById, searchScryfallTokens } from '../../services/scryfall';
+import { PreconBrowserPanel } from '../DeckBuilder/PreconBrowserPanel';
+import { ImportDeckPanel } from '../DeckBuilder/ImportDeckPanel';
 
 /* -------------------------------------------------------------------------- */
 /*  1. Token Creator Modal (Scryfall Official Tokens + Custom Token Maker)    */
@@ -927,75 +932,193 @@ export const CountersModal: React.FC<{
 };
 
 /* -------------------------------------------------------------------------- */
-/*  6. Switch Deck Modal                                                      */
+/*  6. Load / Pick / Import Deck Modal (works right inside an active room!)   */
 /* -------------------------------------------------------------------------- */
+export type LoadDeckTab = 'saved' | 'precons' | 'import';
+
 export const LoadDeckModal: React.FC<{
   decks: Deck[];
-  onSelect: (deck: Deck, resetLife: boolean) => void;
+  initialTab?: LoadDeckTab;
+  onSelect: (deck: Deck, resetLife: boolean, drawSeven: boolean) => void;
+  onSaveDeck: (deck: Deck) => void;
   onClose: () => void;
-}> = ({ decks, onSelect, onClose }) => {
+}> = ({ decks, initialTab, onSelect, onSaveDeck, onClose }) => {
+  const [tab, setTab] = useState<LoadDeckTab>(
+    initialTab ?? (decks.length > 0 ? 'saved' : 'precons')
+  );
   const [resetLife, setResetLife] = useState(true);
+  const [drawSeven, setDrawSeven] = useState(true);
+
+  const handleImportedDeck = (deck: Deck) => {
+    onSaveDeck(deck);
+    onSelect(deck, resetLife, drawSeven);
+    onClose();
+  };
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs">
-      <div className="w-full max-w-lg rounded-2xl border border-slate-700 bg-slate-950 p-4 shadow-2xl">
-        <div className="mb-3 flex items-center justify-between">
-          <h3 className="text-sm font-bold text-slate-100">Load / Switch Your Deck</h3>
+      <div className="flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-700 bg-slate-950 shadow-2xl">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-4 py-3">
+          <div>
+            <h3 className="text-sm font-bold text-slate-100">
+              Load or Import a Deck Into Your Seat
+            </h3>
+            <p className="text-[11px] text-slate-400">
+              Pick a saved deck, search official precons (e.g. Éowyn), or import a URL/decklist without leaving your table.
+            </p>
+          </div>
           <button type="button" onClick={onClose} className="text-slate-400 hover:text-white">
             <X className="h-4 w-4" />
           </button>
         </div>
-        <label className="mb-3 flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
-          <input
-            type="checkbox"
-            checked={resetLife}
-            onChange={(e) => setResetLife(e.target.checked)}
-            className="accent-amber-500"
-          />
-          Reset life total to starting life
-        </label>
-        <div className="max-h-80 space-y-2 overflow-y-auto">
-          {decks.length === 0 ? (
-            <p className="py-8 text-center text-xs text-slate-500">
-              No decks saved yet. Exit to Deck Workshop to scan or import a deck.
-            </p>
-          ) : (
-            decks.map((d) => {
-              const count = d.cards
-                .filter((c) => c.board !== 'sideboard')
-                .reduce((s, c) => s + c.quantity, 0);
-              return (
-                <button
-                  key={d.id}
-                  type="button"
-                  disabled={count === 0}
-                  onClick={() => {
-                    onSelect(d, resetLife);
-                    onClose();
-                  }}
-                  className="flex w-full items-center justify-between rounded-xl border border-slate-800 bg-slate-900/70 p-2.5 text-left hover:border-amber-500/60 disabled:opacity-40"
-                >
-                  <div className="flex items-center gap-2.5">
-                    {d.coverImageUrl && (
-                      <img
-                        src={d.coverImageUrl}
-                        alt={d.name}
-                        className="h-10 w-10 rounded-lg object-cover"
-                      />
-                    )}
-                    <div>
-                      <div className="text-xs font-bold text-slate-100">{d.name}</div>
-                      <div className="text-[11px] text-slate-400">
-                        {count} cards · {d.format}
-                      </div>
-                    </div>
+
+        {/* Tabs + Load Options */}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 bg-slate-900/70 px-4 py-2">
+          <div className="flex flex-wrap gap-1.5">
+            <button
+              type="button"
+              onClick={() => setTab('saved')}
+              className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                tab === 'saved'
+                  ? 'bg-amber-500 text-slate-950'
+                  : 'text-slate-300 hover:bg-slate-800'
+              }`}
+            >
+              <FolderOpen className="h-3.5 w-3.5" />
+              My Decks ({decks.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab('precons')}
+              className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                tab === 'precons'
+                  ? 'bg-amber-500 text-slate-950'
+                  : 'text-slate-300 hover:bg-slate-800'
+              }`}
+            >
+              <Package className="h-3.5 w-3.5" />
+              Official Precons
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab('import')}
+              className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                tab === 'import'
+                  ? 'bg-amber-500 text-slate-950'
+                  : 'text-slate-300 hover:bg-slate-800'
+              }`}
+            >
+              <Link2 className="h-3.5 w-3.5" />
+              Import URL / Paste List
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3 text-xs text-slate-300">
+            <label className="flex items-center gap-1.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={drawSeven}
+                onChange={(e) => setDrawSeven(e.target.checked)}
+                className="accent-amber-500"
+              />
+              Draw 7
+            </label>
+            <label className="flex items-center gap-1.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={resetLife}
+                onChange={(e) => setResetLife(e.target.checked)}
+                className="accent-amber-500"
+              />
+              Reset life
+            </label>
+          </div>
+        </div>
+
+        {/* Body */}
+        <div className="flex-1 overflow-y-auto p-4">
+          {tab === 'saved' && (
+            <div className="space-y-2">
+              {decks.length === 0 ? (
+                <div className="flex flex-col items-center gap-3 rounded-xl border border-dashed border-slate-800 py-12 text-center">
+                  <p className="text-xs text-slate-400">
+                    You don't have any saved decks in this browser yet.
+                  </p>
+                  <div className="flex flex-wrap justify-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setTab('precons')}
+                      className="flex items-center gap-1.5 rounded-lg bg-amber-500 px-3.5 py-2 text-xs font-bold text-slate-950 hover:bg-amber-400"
+                    >
+                      <Package className="h-3.5 w-3.5" />
+                      Pick an Official Precon
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTab('import')}
+                      className="flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3.5 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-700"
+                    >
+                      <Link2 className="h-3.5 w-3.5" />
+                      Import URL / Paste List
+                    </button>
                   </div>
-                  <span className="rounded bg-amber-500 px-2.5 py-1 text-[11px] font-bold text-slate-950">
-                    Load
-                  </span>
-                </button>
-              );
-            })
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  {decks.map((d) => {
+                    const count = d.cards
+                      .filter((c) => c.board !== 'sideboard')
+                      .reduce((s, c) => s + c.quantity, 0);
+                    return (
+                      <button
+                        key={d.id}
+                        type="button"
+                        disabled={count === 0}
+                        onClick={() => {
+                          onSelect(d, resetLife, drawSeven);
+                          onClose();
+                        }}
+                        className="flex w-full items-center justify-between rounded-xl border border-slate-800 bg-slate-900/70 p-2.5 text-left transition hover:border-amber-500/60 hover:bg-slate-900 disabled:opacity-40"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          {d.coverImageUrl ? (
+                            <img
+                              src={d.coverImageUrl}
+                              alt={d.name}
+                              className="h-11 w-11 shrink-0 rounded-lg object-cover border border-slate-700"
+                            />
+                          ) : (
+                            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-slate-800 text-amber-400">
+                              <Sparkles className="h-4 w-4" />
+                            </div>
+                          )}
+                          <div className="min-w-0">
+                            <div className="truncate text-xs font-bold text-slate-100">{d.name}</div>
+                            <div className="text-[11px] text-slate-400 capitalize">
+                              {count} cards · {d.format}
+                            </div>
+                          </div>
+                        </div>
+                        <span className="ml-2 shrink-0 rounded-lg bg-amber-500 px-3 py-1.5 text-[11px] font-bold text-slate-950">
+                          Load
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {tab === 'precons' && (
+            <PreconBrowserPanel onImportDeck={handleImportedDeck} />
+          )}
+
+          {tab === 'import' && (
+            <ImportDeckPanel
+              hasActiveDeck={false}
+              onImportDeck={(deck) => handleImportedDeck(deck)}
+            />
           )}
         </div>
       </div>

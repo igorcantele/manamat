@@ -159,6 +159,7 @@ export function App() {
         isSolo={tableMode === 'solo'}
         connectionStatus={wsStatus}
         savedDecks={decks}
+        onSaveDeck={handleSaveDeck}
         onAction={handleTableAction}
         onExit={handleExitTable}
       />
