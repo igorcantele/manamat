@@ -47,3 +47,7 @@ This repository includes a `render.yaml` Blueprint configured for Render's free 
    - **Start Command:** `npm start`
    - **Health Check Path:** `/api/health`
 4. Wait ~2 minutes for the build, then share your `https://<your-app>.onrender.com` URL!
+
+## License
+
+Dedicated to the public domain under **CC0 1.0 Universal** — see [LICENSE](./LICENSE). Card data and imagery are loaded dynamically from [Scryfall](https://scryfall.com) and [MTGJSON](https://mtgjson.com) and remain subject to Wizards of the Coast's Fan Content Policy.

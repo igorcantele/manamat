@@ -2,6 +2,7 @@
   "name": "manamat-mtg-tabletop",
   "version": "1.0.0",
   "private": true,
+  "license": "CC0-1.0",
   "description": "Manual Magic: The Gathering online tabletop with camera card scanning and precon/URL deck importing",
   "workspaces": [
     "shared",
