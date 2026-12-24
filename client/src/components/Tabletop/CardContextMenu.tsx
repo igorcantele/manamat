@@ -17,6 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import type { CardInstance, PlayerState, TableAction } from '@shared/types';
+import { CardBack } from '../common/CardBack';
 
 interface CardContextMenuProps {
   instance: CardInstance;
@@ -44,12 +45,19 @@ export const CardContextMenu: React.FC<CardContextMenuProps> = ({
   const [noteInput, setNoteInput] = useState(instance.annotation ?? '');
   const [showCustomCounter, setShowCustomCounter] = useState(false);
   const [showNote, setShowNote] = useState(false);
+  const [previewBack, setPreviewBack] = useState(instance.flipped);
 
   const isMine = instance.controllerId === myPlayerId;
   const opponents = players.filter((p) => p.id !== myPlayerId);
+  const isMobileSheet = typeof window !== 'undefined' && window.innerWidth < 640;
+
+  useEffect(() => {
+    setPreviewBack(instance.flipped);
+  }, [instance.instanceId, instance.flipped]);
 
   useEffect(() => {
     const onDown = (e: MouseEvent) => {
+      if (isMobileSheet) return; // Mobile overlay handles backdrop clicks directly
       if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
         onClose();
       }
@@ -63,9 +71,7 @@ export const CardContextMenu: React.FC<CardContextMenuProps> = ({
       window.removeEventListener('mousedown', onDown);
       window.removeEventListener('keydown', onKey);
     };
-  }, [onClose]);
-
-  const isMobileSheet = typeof window !== 'undefined' && window.innerWidth < 640;
+  }, [isMobileSheet, onClose]);
 
   // Clamp desktop popover position inside viewport
   const left = Math.min(window.innerWidth - 255, Math.max(10, x));
@@ -76,23 +82,30 @@ export const CardContextMenu: React.FC<CardContextMenuProps> = ({
     if (!keepOpen) onClose();
   };
 
-  return (
-    <>
-      {isMobileSheet && (
-        <div
-          onClick={onClose}
-          className="fixed inset-0 z-40 bg-black/60 backdrop-blur-xs"
-        />
-      )}
-      <div
-        ref={menuRef}
-        style={isMobileSheet ? undefined : { left, top }}
-        className={
-          isMobileSheet
-            ? 'fixed inset-x-2 bottom-2 z-50 max-h-[78dvh] overflow-y-auto rounded-2xl border border-slate-700 bg-slate-950/98 p-3 text-sm text-slate-200 shadow-2xl'
-            : 'fixed z-50 w-60 rounded-xl border border-slate-700/90 bg-slate-950/95 p-1.5 text-xs text-slate-200 shadow-2xl backdrop-blur-md'
-        }
-      >
+  const isHiddenFromViewer =
+    (instance.faceDown && !isMine) || instance.card.id === 'hidden-card-back';
+  const activePreviewFace =
+    previewBack && instance.card.backFace ? instance.card.backFace : null;
+  const previewImageUrl = activePreviewFace
+    ? activePreviewFace.imageUrl
+    : instance.card.imageUrl;
+  const previewName = isHiddenFromViewer
+    ? 'Face-Down Card'
+    : activePreviewFace
+      ? activePreviewFace.name
+      : instance.card.name;
+
+  const sheetBody = (
+    <div
+      ref={menuRef}
+      onClick={(e) => e.stopPropagation()}
+      style={isMobileSheet ? undefined : { left, top }}
+      className={
+        isMobileSheet
+          ? 'w-full max-h-[46dvh] shrink-0 overflow-y-auto rounded-2xl border border-slate-700 bg-slate-950/98 p-3 text-sm text-slate-200 shadow-2xl'
+          : 'fixed z-50 w-60 rounded-xl border border-slate-700/90 bg-slate-950/95 p-1.5 text-xs text-slate-200 shadow-2xl backdrop-blur-md'
+      }
+    >
         <div className="mb-1.5 flex items-center justify-between gap-2 border-b border-slate-800 px-2 py-1.5">
           <div className="min-w-0">
             <div className="truncate font-bold text-amber-300">
@@ -569,7 +582,68 @@ export const CardContextMenu: React.FC<CardContextMenuProps> = ({
           )}
         </div>
       )}
+    </div>
+  );
+
+  if (!isMobileSheet) {
+    return sheetBody;
+  }
+
+  return (
+    <div
+      onClick={onClose}
+      className="fixed inset-0 z-50 flex flex-col justify-between gap-2.5 bg-black/75 p-2.5 backdrop-blur-xs"
+    >
+      {/* Top half: Large, crisp Card Image only (no description box) */}
+      <div className="flex min-h-0 flex-1 items-center justify-center pt-1">
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className="relative flex h-full max-h-full items-center justify-center"
+        >
+          {isHiddenFromViewer ? (
+            <CardBack
+              className="aspect-[63/88] h-full max-h-full w-auto max-w-[72vw] shadow-2xl"
+              label="Face-Down"
+            />
+          ) : previewImageUrl ? (
+            <img
+              src={previewImageUrl}
+              alt={previewName}
+              onClick={onClose}
+              className="max-h-full max-w-[82vw] aspect-[63/88] rounded-[4.8%] border border-slate-700/80 object-contain shadow-2xl"
+            />
+          ) : (
+            <div className="flex aspect-[63/88] h-full max-h-[44dvh] flex-col justify-between rounded-2xl border border-amber-500/50 bg-gradient-to-b from-slate-800 to-slate-950 p-4 shadow-2xl">
+              <div className="text-base font-bold text-amber-200">{previewName}</div>
+              <div className="text-xs text-slate-300 whitespace-pre-line">
+                {instance.card.oracleText}
+              </div>
+              <div className="flex items-center justify-between text-xs text-slate-400">
+                <span>{instance.card.typeLine}</span>
+                {instance.card.power !== undefined && instance.card.toughness !== undefined && (
+                  <span className="rounded bg-slate-800 px-2 py-0.5 font-bold text-slate-100">
+                    {instance.card.power}/{instance.card.toughness}
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
+
+          {!isHiddenFromViewer && instance.card.backFace && (
+            <button
+              type="button"
+              onClick={() => setPreviewBack((v) => !v)}
+              className="absolute right-2 bottom-2 flex items-center gap-1 rounded-full border border-amber-400/60 bg-slate-950/90 px-3 py-1 text-xs font-bold text-amber-300 shadow-lg"
+            >
+              <RotateCw className="h-3.5 w-3.5" />
+              {previewBack ? 'Front' : 'Back'}
+            </button>
+          )}
+        </div>
       </div>
-    </>
+
+      {/* Bottom half: Thumb-friendly Card Action Sheet */}
+      {sheetBody}
+    </div>
   );
 };
