@@ -637,11 +637,35 @@ class PostgresAppStore implements AppStore {
   }
 }
 
+function sanitizeDatabaseUrl(raw?: string): string | null {
+  if (!raw) return null;
+  let cleaned = raw.trim();
+  // Handle accidental paste of Neon's "psql 'postgresql://...'" snippet
+  const psqlMatch = cleaned.match(/^psql\s+['"]?(.+?)['"]?$/i);
+  if (psqlMatch) cleaned = psqlMatch[1].trim();
+  // Strip accidental surrounding quotes
+  cleaned = cleaned.replace(/^['"]|['"]$/g, '').trim();
+  if (!/^postgres(?:ql)?:\/\//i.test(cleaned)) return null;
+  return cleaned;
+}
+
 export async function createAppStore(): Promise<AppStore> {
-  const databaseUrl = process.env.DATABASE_URL?.trim();
-  const store: AppStore = databaseUrl
-    ? new PostgresAppStore(databaseUrl)
-    : new FileAppStore(process.env.DATA_FILE);
-  await store.init();
-  return store;
+  const databaseUrl = sanitizeDatabaseUrl(process.env.DATABASE_URL);
+  if (databaseUrl) {
+    try {
+      const pgStore = new PostgresAppStore(databaseUrl);
+      await pgStore.init();
+      console.log('ManaMat storage initialized: PostgreSQL');
+      return pgStore;
+    } catch (err) {
+      console.error(
+        'PostgreSQL initialization failed — falling back to local file store so server still boots:',
+        err instanceof Error ? err.message : err
+      );
+    }
+  }
+  const fileStore = new FileAppStore(process.env.DATA_FILE);
+  await fileStore.init();
+  console.log('ManaMat storage initialized: local file store');
+  return fileStore;
 }
