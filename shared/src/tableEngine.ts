@@ -73,6 +73,7 @@ export function createInitialRoomState(
   const host = createPlayerState(hostId, hostName, 0, startingLife);
   return {
     roomCode,
+    hostId,
     format,
     startingLife,
     turnNumber: 1,

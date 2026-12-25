@@ -33,6 +33,7 @@ import {
   Users,
   X,
   MoreHorizontal,
+  UserX,
 } from 'lucide-react';
 import {
   PHASES,
@@ -66,6 +67,7 @@ interface TabletopViewProps {
   savedDecks: Deck[];
   onSaveDeck: (deck: Deck) => void;
   onAction: (action: TableAction) => void;
+  onKickPlayer?: (targetPlayerId: string) => void;
   onOpenOnlineLobby?: () => void;
   onExit: () => void;
 }
@@ -87,11 +89,13 @@ export const TabletopView: React.FC<TabletopViewProps> = ({
   savedDecks,
   onSaveDeck,
   onAction,
+  onKickPlayer,
   onOpenOnlineLobby,
   onExit,
 }) => {
   const myPlayer = roomState.players.find((p) => p.id === myPlayerId) ?? roomState.players[0];
   const opponents = roomState.players.filter((p) => p.id !== myPlayer.id);
+  const isHost = !isSolo && roomState.hostId === myPlayer.id;
   const hasAnyCards =
     myPlayer.library.length +
       myPlayer.hand.length +
@@ -119,6 +123,7 @@ export const TabletopView: React.FC<TabletopViewProps> = ({
   const [showDice, setShowDice] = useState(false);
   const [showCounters, setShowCounters] = useState(false);
   const [showLoadDeckTab, setShowLoadDeckTab] = useState<LoadDeckTab | null>(null);
+  const [showPlayersModal, setShowPlayersModal] = useState(false);
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [scryCount, setScryCount] = useState<number | null>(null);
   const [zoneBrowser, setZoneBrowser] = useState<{
@@ -774,9 +779,15 @@ export const TabletopView: React.FC<TabletopViewProps> = ({
               <span className="font-mono font-bold tracking-wider text-amber-300">
                 {roomState.roomCode}
               </span>
-              <span className="rounded bg-slate-900/90 px-1.5 py-0.5 text-[10px] font-semibold text-slate-300">
-                {roomState.players.length}p
-              </span>
+              <button
+                type="button"
+                onClick={() => setShowPlayersModal(true)}
+                title="View seated players (Host can kick players here)"
+                className="flex items-center gap-1 rounded bg-slate-900/90 px-1.5 py-0.5 text-[10px] font-semibold text-slate-200 hover:bg-slate-800"
+              >
+                <Users className="h-3 w-3 text-amber-300" />
+                {roomState.players.length}p{isHost ? ' · Host' : ''}
+              </button>
               <button
                 type="button"
                 onClick={() => void handleCopyInvite()}
@@ -1017,6 +1028,11 @@ export const TabletopView: React.FC<TabletopViewProps> = ({
                             TURN
                           </span>
                         )}
+                        {roomState.hostId === opp.id && (
+                          <span className="rounded bg-amber-500/20 px-1 text-[9px] font-bold text-amber-300">
+                            HOST
+                          </span>
+                        )}
                         {!opp.connected && (
                           <span className="rounded bg-red-950 px-1 text-[9px] text-red-300">
                             Offline
@@ -1106,11 +1122,26 @@ export const TabletopView: React.FC<TabletopViewProps> = ({
                             )}
                           </button>
                         )}
+                        {isHost && onKickPlayer && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (window.confirm(`Kick ${opp.name} from the table?`)) {
+                                onKickPlayer(opp.id);
+                              }
+                            }}
+                            className="flex items-center gap-0.5 rounded bg-red-950/70 px-1.5 py-0.5 text-[10px] font-semibold text-red-300 hover:bg-red-600 hover:text-white"
+                            title={`Kick ${opp.name} (Host only)`}
+                          >
+                            <UserX className="h-3 w-3" />
+                            <span className="hidden sm:inline">Kick</span>
+                          </button>
+                        )}
                       </div>
                     </div>
 
-                    {/* Opponent Battlefield Canvas */}
-                    <div className="relative flex-1 overflow-hidden">
+                    {/* Opponent Battlefield Canvas (isolated stacking context so cards never overlap popups) */}
+                    <div className="relative flex-1 overflow-hidden isolate z-0">
                       {opp.battlefield.map((inst) => (
                         <BattlefieldCard
                           key={inst.instanceId}
@@ -1178,13 +1209,13 @@ export const TabletopView: React.FC<TabletopViewProps> = ({
 
           {/* Your Primary Playmat + Right-Edge Zone Stacks */}
           <div className="relative flex min-h-0 flex-1 overflow-hidden">
-            {/* Your Freeform Battlefield Mat */}
+            {/* Your Freeform Battlefield Mat (isolated stacking context so card zIndex never covers modals!) */}
             <div
               ref={myMatRef}
               data-player-mat={myPlayer.id}
               data-drop-zone="battlefield"
               onPointerDown={handleMatPointerDown}
-              className="playmat-surface relative flex-1 overflow-hidden"
+              className="playmat-surface relative flex-1 overflow-hidden isolate z-0"
             >
               {/* Empty Seat: Prominent Load/Import Deck Picker OR Subtle Playmat Hint */}
               {!hasAnyCards ? (
@@ -1255,7 +1286,7 @@ export const TabletopView: React.FC<TabletopViewProps> = ({
               {selectedIds.length > 0 && (
                 <div
                   onPointerDown={(e) => e.stopPropagation()}
-                  className="absolute top-2.5 left-1/2 z-30 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-amber-400/60 bg-slate-950/95 px-3 py-1.5 text-xs shadow-2xl"
+                  className="absolute top-2.5 left-1/2 z-[2000] flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-amber-400/60 bg-slate-950/95 px-3 py-1.5 text-xs shadow-2xl"
                 >
                   <span className="font-bold text-amber-300">{selectedIds.length} selected</span>
                   <button
@@ -2166,15 +2197,15 @@ export const TabletopView: React.FC<TabletopViewProps> = ({
             {isMobile && (
               <div
                 onClick={() => setShowSidebar(false)}
-                className="fixed inset-0 z-30 bg-black/60 backdrop-blur-xs"
+                className="fixed inset-0 z-[110] bg-black/60 backdrop-blur-xs"
               />
             )}
             <aside
               style={isMobile ? undefined : { width: `${sidebarWidth}px` }}
               className={
                 isMobile
-                  ? 'fixed inset-y-0 right-0 z-40 flex w-[92vw] max-w-sm flex-col border-l border-slate-700 bg-slate-950 shadow-2xl'
-                  : 'relative flex shrink-0 flex-col border-l border-slate-800/90 bg-slate-950/95'
+                  ? 'fixed inset-y-0 right-0 z-[120] flex w-[92vw] max-w-sm flex-col border-l border-slate-700 bg-slate-950 shadow-2xl'
+                  : 'relative z-20 flex shrink-0 flex-col border-l border-slate-800/90 bg-slate-950/95'
               }
             >
               {/* Draggable Left Border Resize Handle (Desktop) */}
@@ -2281,7 +2312,7 @@ export const TabletopView: React.FC<TabletopViewProps> = ({
             width: `${floatBox.w}px`,
             height: `${floatBox.h}px`,
           }}
-          className="fixed z-40 flex flex-col overflow-hidden rounded-2xl border border-amber-500/40 bg-slate-950/95 shadow-2xl backdrop-blur-md"
+          className="fixed z-[120] flex flex-col overflow-hidden rounded-2xl border border-amber-500/40 bg-slate-950/95 shadow-2xl backdrop-blur-md"
         >
           {renderChatPanelContent(true)}
           {/* Bottom-right corner resize handle */}
@@ -2342,7 +2373,7 @@ export const TabletopView: React.FC<TabletopViewProps> = ({
       {/* Floating Ghost Card While Dragging from Hand / Command Zone */}
       {handDrag && (
         <div
-          className="pointer-events-none fixed z-50 w-24 -translate-x-1/2 -translate-y-1/2 opacity-90 shadow-2xl"
+          className="pointer-events-none fixed z-[150] w-24 -translate-x-1/2 -translate-y-1/2 opacity-90 shadow-2xl"
           style={{ left: handDrag.clientX, top: handDrag.clientY }}
         >
           {handDrag.shiftKey ? (
@@ -2377,7 +2408,7 @@ export const TabletopView: React.FC<TabletopViewProps> = ({
       {fullInspect && (
         <div
           onClick={() => setFullInspect(null)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-[300] flex items-center justify-center bg-black/80 p-4 backdrop-blur-xs"
         >
           <div
             onClick={(e) => e.stopPropagation()}
@@ -2466,10 +2497,92 @@ export const TabletopView: React.FC<TabletopViewProps> = ({
         />
       )}
 
+      {/* Seated Players & Host Kick Modal */}
+      {showPlayersModal && (
+        <div
+          onClick={() => setShowPlayersModal(false)}
+          className="fixed inset-0 z-[300] flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-2xl border border-slate-700 bg-slate-950 p-4 text-xs shadow-2xl space-y-3"
+          >
+            <div className="flex items-center justify-between border-b border-slate-800 pb-2">
+              <h3 className="flex items-center gap-2 text-sm font-bold text-slate-100">
+                <Users className="h-4 w-4 text-amber-400" />
+                Seated Players ({roomState.players.length}/8)
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowPlayersModal(false)}
+                className="text-slate-400 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="text-[11px] text-slate-400">
+              Inactive players are auto-kicked after 5 minutes (or 45s after closing the tab).
+              {isHost && ' As host, you can also kick players immediately below.'}
+            </p>
+            <div className="space-y-1.5">
+              {roomState.players.map((p) => (
+                <div
+                  key={p.id}
+                  className="flex items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-900/70 px-3 py-2"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 font-bold text-slate-100">
+                      <span
+                        className="h-2.5 w-2.5 rounded-full shrink-0"
+                        style={{ backgroundColor: p.color }}
+                      />
+                      <span className="truncate">{p.name}</span>
+                      {p.id === myPlayer.id && (
+                        <span className="rounded bg-slate-800 px-1 text-[9px] text-slate-300">
+                          You
+                        </span>
+                      )}
+                      {p.id === roomState.hostId && (
+                        <span className="rounded bg-amber-500/20 px-1 text-[9px] text-amber-300">
+                          HOST
+                        </span>
+                      )}
+                      {!p.connected && (
+                        <span className="rounded bg-red-950 px-1 text-[9px] text-red-300">
+                          Offline
+                        </span>
+                      )}
+                    </div>
+                    <div className="mt-0.5 text-[10px] text-slate-400">
+                      ♥ {p.life} · {p.deckName || 'No deck loaded'}
+                    </div>
+                  </div>
+
+                  {isHost && onKickPlayer && p.id !== myPlayer.id && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (window.confirm(`Kick ${p.name} from the table?`)) {
+                          onKickPlayer(p.id);
+                        }
+                      }}
+                      className="flex shrink-0 items-center gap-1 rounded-lg bg-red-600/90 px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-red-500"
+                    >
+                      <UserX className="h-3.5 w-3.5" />
+                      Kick
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
       {showShortcuts && (
         <div
           onClick={() => setShowShortcuts(false)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-[300] flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs"
         >
           <div
             onClick={(e) => e.stopPropagation()}

@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import cors from 'cors';
-import { WebSocketServer } from 'ws';
+import { WebSocketServer, type WebSocket } from 'ws';
 import type { ClientWsMessage } from '../../shared/src/index.js';
 import { createImportRouter } from './importRoutes.js';
 import { RoomManager } from './roomManager.js';
@@ -35,6 +35,15 @@ app.get('/api/rooms/:code', (req, res) => {
   res.json(summary);
 });
 
+// Allows browser pagehide/sendBeacon to cleanly remove a player when closing the website
+app.post('/api/rooms/:code/leave', (req, res) => {
+  const playerId = String(req.body?.playerId ?? '').trim();
+  if (playerId) {
+    roomManager.leaveByPlayerId(req.params.code, playerId);
+  }
+  res.status(204).end();
+});
+
 app.use('/api', createImportRouter());
 
 // Serve built client static assets if present (production single-server mode)
@@ -53,8 +62,29 @@ if (clientDistDir) {
 const server = http.createServer(app);
 const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 10 * 1024 * 1024 });
 
+const aliveSockets = new WeakMap<WebSocket, boolean>();
+
+// Detect dead/closed tabs promptly via native WebSocket ping/pong frames
+const heartbeatInterval = setInterval(() => {
+  for (const ws of wss.clients) {
+    if (aliveSockets.get(ws) === false) {
+      ws.terminate();
+      continue;
+    }
+    aliveSockets.set(ws, false);
+    ws.ping();
+  }
+}, 15_000);
+heartbeatInterval.unref();
+
 wss.on('connection', (ws) => {
+  aliveSockets.set(ws, true);
+  ws.on('pong', () => {
+    aliveSockets.set(ws, true);
+  });
+
   ws.on('message', (raw) => {
+    aliveSockets.set(ws, true);
     try {
       const msg = JSON.parse(raw.toString()) as ClientWsMessage;
       switch (msg.type) {
@@ -66,6 +96,12 @@ wss.on('connection', (ws) => {
           break;
         case 'LEAVE_ROOM':
           roomManager.leaveRoom(ws);
+          break;
+        case 'KICK_PLAYER':
+          roomManager.kickPlayer(ws, msg.targetPlayerId);
+          break;
+        case 'ACTIVITY':
+          roomManager.recordActivity(ws);
           break;
         case 'ACTION':
           roomManager.handleAction(ws, msg.action);

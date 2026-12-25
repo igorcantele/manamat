@@ -12,6 +12,7 @@ export interface RoomConnectionCallbacks {
   onStatus: (status: WsConnectionStatus) => void;
   onJoined: (roomCode: string, playerId: string, state: RoomState) => void;
   onState: (state: RoomState) => void;
+  onKicked: (reason: string) => void;
   onError: (message: string) => void;
 }
 
@@ -93,6 +94,12 @@ export class TabletopWsClient {
           case 'STATE_UPDATE':
             this.callbacks.onState(msg.state);
             break;
+          case 'KICKED':
+            this.intentionalClose = true;
+            this.session = null;
+            this.clearTimers();
+            this.callbacks.onKicked(msg.reason);
+            break;
           case 'ERROR':
             this.callbacks.onError(msg.message);
             break;
@@ -160,6 +167,32 @@ export class TabletopWsClient {
   public sendAction(action: TableAction): void {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify({ type: 'ACTION', action } satisfies ClientWsMessage));
+    }
+  }
+
+  public kickPlayer(targetPlayerId: string): void {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.ws.send(
+        JSON.stringify({ type: 'KICK_PLAYER', targetPlayerId } satisfies ClientWsMessage)
+      );
+    }
+  }
+
+  public sendActivity(): void {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify({ type: 'ACTIVITY' } satisfies ClientWsMessage));
+    }
+  }
+
+  public closeSocketOnUnload(): void {
+    this.intentionalClose = true;
+    this.clearTimers();
+    if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
+      try {
+        this.ws.close(1000, 'Page closed');
+      } catch {
+        // ignore
+      }
     }
   }
 

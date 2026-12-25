@@ -14,6 +14,7 @@ import {
   sanitizeRoomStateForPlayer,
   HIDDEN_CARD_DEF,
 } from '../dist/shared/src/index.js';
+import { RoomManager } from '../dist/server/src/roomManager.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '../..');
@@ -348,11 +349,90 @@ test('Live HTTP API + 2-player WebSocket room sync & privacy', async () => {
     const afterLeave = await afterLeaveP;
     assert.equal(afterLeave.state.players.length, 3);
 
+    // 8. Non-host (Bob) cannot kick Charlie
+    const nonHostErrP = waitMessage(bobWs, (m) => m.type === 'ERROR');
+    bobWs.send(
+      JSON.stringify({ type: 'KICK_PLAYER', targetPlayerId: joinedCharlie.playerId })
+    );
+    const nonHostErr = await nonHostErrP;
+    assert.match(nonHostErr.message, /Only the room host/i);
+
+    // 9. Host (Alice) kicks Charlie -> Charlie receives KICKED & room drops to 2 players
+    const charlieKickedP = waitMessage(charlieWs, (m) => m.type === 'KICKED');
+    const afterKickP = waitMessage(
+      bobWs,
+      (m) => m.type === 'STATE_UPDATE' && m.state.players.length === 2
+    );
+    aliceWs2.send(
+      JSON.stringify({ type: 'KICK_PLAYER', targetPlayerId: joinedCharlie.playerId })
+    );
+    const [charlieKicked, afterKick] = await Promise.all([charlieKickedP, afterKickP]);
+    assert.match(charlieKicked.reason, /kicked/i);
+    assert.equal(afterKick.state.players.length, 2);
+
     aliceWs2.close();
     bobWs.close();
     charlieWs.close();
     danaWs.close();
   } finally {
     proc.kill();
+  }
+});
+
+test('RoomManager auto-kicks after 5-min inactivity and removes disconnected seats with host transfer', () => {
+  const sent = new Map();
+  const makeFakeWs = (label) => {
+    sent.set(label, []);
+    return {
+      OPEN: 1,
+      readyState: 1,
+      send(raw) {
+        sent.get(label).push(JSON.parse(raw));
+      },
+      close() {
+        this.readyState = 3;
+      },
+    };
+  };
+
+  const rm = new RoomManager({
+    inactivityTimeoutMs: 5 * 60 * 1000,
+    disconnectGraceMs: 45 * 1000,
+    sweepIntervalMs: 60_000,
+  });
+
+  try {
+    const wsAlice = makeFakeWs('alice');
+    const wsBob = makeFakeWs('bob');
+
+    rm.createRoom(wsAlice, 'Alice', 'commander');
+    const roomCode = sent.get('alice')[0].roomCode;
+    rm.joinRoom(wsBob, roomCode, 'Bob');
+
+    // Bob records activity at +4 min; Alice does nothing -> at +5m01s Alice (host) is auto-kicked and host transfers to Bob!
+    const t0 = Date.now();
+    // Simulate Bob staying active while Alice is idle past 5 min
+    rm.recordActivity(wsBob);
+    // Sweep at t0 + 5m01s: both idle if not refreshed; so advance Alice specifically by testing disconnect grace first
+    rm.detachSocket(wsAlice);
+    rm.sweepInactiveAndDisconnected(t0 + 46_000);
+
+    const summaryAfterDisconnect = rm.getRoomSummary(roomCode);
+    assert.equal(summaryAfterDisconnect?.playerCount, 1);
+    assert.equal(summaryAfterDisconnect?.players[0].name, 'Bob');
+
+    // Verify Bob became the new host
+    const bobLatest = sent
+      .get('bob')
+      .filter((m) => m.type === 'STATE_UPDATE')
+      .at(-1);
+    assert.equal(bobLatest.state.hostId, bobLatest.state.players[0].id);
+
+    // Now simulate Bob going AFK for > 5 minutes -> Bob gets KICKED and room cleans up completely!
+    rm.sweepInactiveAndDisconnected(t0 + 5 * 60 * 1000 + 2000);
+    assert.ok(sent.get('bob').some((m) => m.type === 'KICKED' && /inactivity/i.test(m.reason)));
+    assert.equal(rm.getRoomSummary(roomCode), null);
+  } finally {
+    rm.dispose();
   }
 });

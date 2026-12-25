@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Camera, Package, Users, Play, Sparkles } from 'lucide-react';
+import { Camera, Package, Users, Play, Sparkles, AlertCircle, X } from 'lucide-react';
 import {
   applyTableAction,
   createInitialRoomState,
@@ -22,17 +22,25 @@ import { RoomLobbyModal } from './components/Lobby/RoomLobbyModal';
 type BuilderTab = 'deck' | 'scan' | 'search' | 'precons' | 'import';
 
 const ACTIVE_SEAT_KEY = 'manamat_active_seat_v1';
+const SEAT_TTL_MS = 5 * 60 * 1000;
 
 interface SavedSeat {
   roomCode: string;
   playerId: string;
   playerName: string;
+  savedAt: number;
 }
 
 function loadSavedSeat(): SavedSeat | null {
   try {
-    const raw = sessionStorage.getItem(ACTIVE_SEAT_KEY);
-    return raw ? (JSON.parse(raw) as SavedSeat) : null;
+    const raw =
+      sessionStorage.getItem(ACTIVE_SEAT_KEY) ?? localStorage.getItem(ACTIVE_SEAT_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as SavedSeat;
+    if (parsed.savedAt && Date.now() - parsed.savedAt > SEAT_TTL_MS) {
+      return null;
+    }
+    return parsed;
   } catch {
     return null;
   }
@@ -40,8 +48,14 @@ function loadSavedSeat(): SavedSeat | null {
 
 function saveSeat(seat: SavedSeat | null): void {
   try {
-    if (!seat) sessionStorage.removeItem(ACTIVE_SEAT_KEY);
-    else sessionStorage.setItem(ACTIVE_SEAT_KEY, JSON.stringify(seat));
+    if (!seat) {
+      sessionStorage.removeItem(ACTIVE_SEAT_KEY);
+      localStorage.removeItem(ACTIVE_SEAT_KEY);
+    } else {
+      const serialized = JSON.stringify(seat);
+      sessionStorage.setItem(ACTIVE_SEAT_KEY, serialized);
+      localStorage.setItem(ACTIVE_SEAT_KEY, serialized);
+    }
   } catch {
     // ignore
   }
@@ -65,6 +79,7 @@ export function App() {
   const [myPlayerId, setMyPlayerId] = useState<string>('');
   const [wsStatus, setWsStatus] = useState<WsConnectionStatus>('disconnected');
   const [lobbyError, setLobbyError] = useState<string | null>(null);
+  const [kickedNotice, setKickedNotice] = useState<string | null>(null);
 
   // Room Lobby Modal state
   const [lobbyOpen, setLobbyOpen] = useState(false);
@@ -78,7 +93,7 @@ export function App() {
     saveDecks(decks);
   }, [decks]);
 
-  // Initialize WebSocket client & auto-reclaim seat on page reload if ?room=CODE matches
+  // Initialize WebSocket client & auto-reclaim seat on reload / reopened tab if ?room=CODE matches
   useEffect(() => {
     const client = new TabletopWsClient({
       onStatus: setWsStatus,
@@ -88,12 +103,14 @@ export function App() {
           roomCode: code,
           playerId: pid,
           playerName: joinedPlayer?.name || loadPlayerName() || 'Planeswalker',
+          savedAt: Date.now(),
         });
         setMyPlayerId(pid);
         setRoomState(state);
         setTableMode('online');
         setLobbyOpen(false);
         setLobbyError(null);
+        setKickedNotice(null);
         const url = new URL(window.location.href);
         url.searchParams.set('room', code);
         window.history.replaceState({}, '', url.toString());
@@ -101,9 +118,17 @@ export function App() {
       onState: (state) => {
         setRoomState(state);
       },
+      onKicked: (reason) => {
+        saveSeat(null);
+        setTableMode('none');
+        setRoomState(null);
+        setKickedNotice(reason);
+        const url = new URL(window.location.href);
+        url.searchParams.delete('room');
+        window.history.replaceState({}, '', url.toString());
+      },
       onError: (msg) => {
         setLobbyError(msg);
-        // If auto-reconnect failed because room expired, show the lobby cleanly
         setTableMode((cur) => {
           if (cur === 'none') setLobbyOpen(true);
           return cur;
@@ -112,13 +137,18 @@ export function App() {
     });
     wsRef.current = client;
 
+    // Close WebSocket promptly when closing the browser tab so the server immediately detects disconnect
+    const onPageHide = () => {
+      client.closeSocketOnUnload();
+    };
+    window.addEventListener('pagehide', onPageHide);
+
     // Check URL query parameter (?room=CODE)
     const params = new URLSearchParams(window.location.search);
     const code = params.get('room')?.trim().toUpperCase();
     if (code) {
       const prevSeat = loadSavedSeat();
       if (prevSeat && prevSeat.roomCode === code) {
-        // Seamless auto-reclaim on browser refresh!
         client.joinRoom(code, prevSeat.playerName, prevSeat.playerId);
       } else {
         setInitialRoomCode(code);
@@ -127,9 +157,31 @@ export function App() {
     }
 
     return () => {
+      window.removeEventListener('pagehide', onPageHide);
       client.disconnect();
     };
   }, []);
+
+  // Track real user activity while seated in an online room (throttled every 30s)
+  // so players watching others' turns stay active while truly AFK tabs get kicked after 5 min.
+  useEffect(() => {
+    if (tableMode !== 'online') return;
+    let lastSent = Date.now();
+    const markActive = () => {
+      if (document.visibilityState !== 'visible') return;
+      const now = Date.now();
+      if (now - lastSent >= 30_000) {
+        lastSent = now;
+        wsRef.current?.sendActivity();
+      }
+    };
+    window.addEventListener('pointerdown', markActive, { passive: true });
+    window.addEventListener('keydown', markActive);
+    return () => {
+      window.removeEventListener('pointerdown', markActive);
+      window.removeEventListener('keydown', markActive);
+    };
+  }, [tableMode]);
 
   const handleSaveDeck = (updated: Deck) => {
     setDecks((prev) => {
@@ -162,6 +214,7 @@ export function App() {
     setRoomState(state);
     setTableMode('solo');
     setLobbyOpen(false);
+    setKickedNotice(null);
   };
 
   const handleCreateRoom = (
@@ -173,6 +226,7 @@ export function App() {
     setPlayerName(name);
     savePlayerName(name);
     setLobbyError(null);
+    setKickedNotice(null);
     wsRef.current?.createRoom(name, format, deck, isPublic);
   };
 
@@ -180,6 +234,7 @@ export function App() {
     setPlayerName(name);
     savePlayerName(name);
     setLobbyError(null);
+    setKickedNotice(null);
     const prevSeat = loadSavedSeat();
     const reclaimId =
       prevSeat && prevSeat.roomCode === code.toUpperCase() ? prevSeat.playerId : undefined;
@@ -222,6 +277,7 @@ export function App() {
           savedDecks={decks}
           onSaveDeck={handleSaveDeck}
           onAction={handleTableAction}
+          onKickPlayer={(targetPlayerId) => wsRef.current?.kickPlayer(targetPlayerId)}
           onOpenOnlineLobby={() => {
             setLobbyDeckId(activeDeck?.id ?? null);
             setLobbyError(null);
@@ -309,6 +365,25 @@ export function App() {
           </div>
         </div>
       </header>
+
+      {/* Kicked / Inactivity Removal Notice */}
+      {kickedNotice && (
+        <div className="mx-auto mt-3 flex w-full max-w-[1600px] items-center justify-between gap-2 px-4">
+          <div className="flex flex-1 items-center justify-between gap-3 rounded-xl border border-amber-500/40 bg-amber-950/40 px-4 py-2.5 text-xs text-amber-100">
+            <span className="flex items-center gap-2">
+              <AlertCircle className="h-4 w-4 shrink-0 text-amber-400" />
+              {kickedNotice}
+            </span>
+            <button
+              type="button"
+              onClick={() => setKickedNotice(null)}
+              className="rounded p-1 text-amber-300 hover:bg-amber-500/20"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Main Deck Workshop */}
       <DeckBuilderView

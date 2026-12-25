@@ -103,7 +103,7 @@ export const CardContextMenu: React.FC<CardContextMenuProps> = ({
       className={
         isMobileSheet
           ? 'w-full max-h-[46dvh] shrink-0 overflow-y-auto rounded-2xl border border-slate-700 bg-slate-950/98 p-3 text-sm text-slate-200 shadow-2xl'
-          : 'fixed z-50 w-60 rounded-xl border border-slate-700/90 bg-slate-950/95 p-1.5 text-xs text-slate-200 shadow-2xl backdrop-blur-md'
+          : 'fixed z-[200] w-60 rounded-xl border border-slate-700/90 bg-slate-950/95 p-1.5 text-xs text-slate-200 shadow-2xl backdrop-blur-md'
       }
     >
         <div className="mb-1.5 flex items-center justify-between gap-2 border-b border-slate-800 px-2 py-1.5">
@@ -592,7 +592,7 @@ export const CardContextMenu: React.FC<CardContextMenuProps> = ({
   return (
     <div
       onClick={onClose}
-      className="fixed inset-0 z-50 flex flex-col justify-between gap-2.5 bg-black/75 p-2.5 backdrop-blur-xs"
+      className="fixed inset-0 z-[200] flex flex-col justify-between gap-2.5 bg-black/75 p-2.5 backdrop-blur-xs"
     >
       {/* Top half: Large, crisp Card Image only (no description box) */}
       <div className="flex min-h-0 flex-1 items-center justify-center pt-1">

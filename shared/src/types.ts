@@ -157,6 +157,7 @@ export interface ActionLogEntry {
 
 export interface RoomState {
   roomCode: string;
+  hostId: string;
   format: 'commander' | '1v1';
   startingLife: number;
   turnNumber: number;
@@ -323,6 +324,8 @@ export type ClientWsMessage =
       deck?: Deck;
     }
   | { type: 'LEAVE_ROOM' }
+  | { type: 'KICK_PLAYER'; targetPlayerId: string }
+  | { type: 'ACTIVITY' }
   | { type: 'ACTION'; action: TableAction }
   | { type: 'PING' };
 
@@ -348,6 +351,7 @@ export type ServerWsMessage =
       state: RoomState;
     }
   | { type: 'STATE_UPDATE'; state: RoomState }
+  | { type: 'KICKED'; reason: string }
   | { type: 'ERROR'; message: string }
   | { type: 'PONG' };
 
