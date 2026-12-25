@@ -7,6 +7,9 @@ import cors from 'cors';
 import { WebSocketServer, type WebSocket } from 'ws';
 import type { ClientWsMessage } from '../../shared/src/index.js';
 import { createImportRouter } from './importRoutes.js';
+import { createAuthAndDeckRouter, resolveUserByRawToken } from './authRoutes.js';
+import { createSocialRouter } from './socialRoutes.js';
+import { createAppStore } from './store.js';
 import { RoomManager } from './roomManager.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -17,9 +20,10 @@ app.use(cors());
 app.use(express.json({ limit: '10mb' }));
 
 const roomManager = new RoomManager();
+const appStore = await createAppStore();
 
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, service: 'manamat-server' });
+  res.json({ ok: true, service: 'manamat-server', storage: appStore.mode });
 });
 
 app.get('/api/rooms', (_req, res) => {
@@ -44,6 +48,8 @@ app.post('/api/rooms/:code/leave', (req, res) => {
   res.status(204).end();
 });
 
+app.use('/api', createAuthAndDeckRouter(appStore));
+app.use('/api', createSocialRouter(appStore, roomManager));
 app.use('/api', createImportRouter());
 
 // Serve built client static assets if present (production single-server mode)
@@ -83,17 +89,35 @@ wss.on('connection', (ws) => {
     aliveSockets.set(ws, true);
   });
 
-  ws.on('message', (raw) => {
+  ws.on('message', async (raw) => {
     aliveSockets.set(ws, true);
     try {
       const msg = JSON.parse(raw.toString()) as ClientWsMessage;
       switch (msg.type) {
-        case 'CREATE_ROOM':
-          roomManager.createRoom(ws, msg.playerName, msg.format, msg.deck, msg.isPublic !== false);
+        case 'CREATE_ROOM': {
+          const authUser = await resolveUserByRawToken(appStore, msg.authToken);
+          roomManager.createRoom(
+            ws,
+            msg.playerName,
+            msg.format,
+            msg.deck,
+            msg.isPublic !== false,
+            authUser?.id
+          );
           break;
-        case 'JOIN_ROOM':
-          roomManager.joinRoom(ws, msg.roomCode, msg.playerName, msg.playerId, msg.deck);
+        }
+        case 'JOIN_ROOM': {
+          const authUser = await resolveUserByRawToken(appStore, msg.authToken);
+          roomManager.joinRoom(
+            ws,
+            msg.roomCode,
+            msg.playerName,
+            msg.playerId,
+            msg.deck,
+            authUser?.id
+          );
           break;
+        }
         case 'LEAVE_ROOM':
           roomManager.leaveRoom(ws);
           break;

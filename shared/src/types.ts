@@ -102,6 +102,7 @@ export interface ManaPool {
 
 export interface PlayerState {
   id: string;
+  userId?: string;
   name: string;
   color: string;
   connected: boolean;
@@ -273,6 +274,64 @@ export type TableAction =
   | { type: 'RESET_PLAYER_BOARD' }
   | { type: 'SET_STARTING_LIFE'; life: number };
 
+export interface AuthUser {
+  id: string;
+  username: string;
+  displayName: string;
+  email?: string;
+  avatarUrl?: string;
+  provider: 'local' | 'google';
+  createdAt: number;
+}
+
+export interface AuthConfig {
+  googleClientId: string | null;
+  storageMode: 'postgres' | 'file';
+}
+
+export type FriendStatus = 'accepted' | 'incoming_pending' | 'outgoing_pending';
+
+export interface FriendRecord {
+  userId: string;
+  username: string;
+  displayName: string;
+  avatarUrl?: string;
+  status: FriendStatus;
+  online: boolean;
+  createdAt: number;
+}
+
+export interface RoomInvite {
+  id: string;
+  fromUserId: string;
+  fromUsername: string;
+  fromDisplayName: string;
+  toUserId: string;
+  roomCode: string;
+  format: 'commander' | '1v1';
+  createdAt: number;
+}
+
+export interface GameHistoryPlayer {
+  userId?: string;
+  name: string;
+  deckName?: string;
+  finalLife: number;
+  isWinner?: boolean;
+}
+
+export interface GameHistoryEntry {
+  id: string;
+  roomCode: string;
+  format: 'commander' | '1v1';
+  startedAt: number;
+  endedAt: number;
+  turns: number;
+  players: GameHistoryPlayer[];
+  winnerName?: string;
+  notes?: string;
+}
+
 export interface PreconSummary {
   code: string;
   fileName: string;
@@ -315,6 +374,7 @@ export type ClientWsMessage =
       format: 'commander' | '1v1';
       deck?: Deck;
       isPublic?: boolean;
+      authToken?: string;
     }
   | {
       type: 'JOIN_ROOM';
@@ -322,6 +382,7 @@ export type ClientWsMessage =
       playerName: string;
       playerId?: string;
       deck?: Deck;
+      authToken?: string;
     }
   | { type: 'LEAVE_ROOM' }
   | { type: 'KICK_PLAYER'; targetPlayerId: string }

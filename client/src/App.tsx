@@ -1,10 +1,27 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Camera, Package, Users, Play, Sparkles, AlertCircle, X } from 'lucide-react';
+import {
+  Camera,
+  Package,
+  Users,
+  Play,
+  Sparkles,
+  AlertCircle,
+  X,
+  User,
+  LogOut,
+  Cloud,
+  Trophy,
+  Bell,
+} from 'lucide-react';
 import {
   applyTableAction,
   createInitialRoomState,
   makeId,
+  type AuthConfig,
+  type AuthUser,
   type Deck,
+  type FriendRecord,
+  type RoomInvite,
   type RoomState,
   type TableAction,
 } from '@shared/index';
@@ -14,10 +31,24 @@ import {
   saveDecks,
   savePlayerName,
 } from './services/deckStorage';
+import {
+  deleteCloudDeck,
+  dismissRoomInvite,
+  fetchAuthConfig,
+  fetchCurrentUser,
+  logoutAccount,
+  pollSocialState,
+  saveCloudDeck,
+  saveGameToHistory,
+  sendRoomInvite,
+  syncCloudDecks,
+} from './services/authClient';
 import { TabletopWsClient, type WsConnectionStatus } from './services/wsClient';
 import { DeckBuilderView } from './components/DeckBuilder/DeckBuilderView';
 import { TabletopView } from './components/Tabletop/TabletopView';
 import { RoomLobbyModal } from './components/Lobby/RoomLobbyModal';
+import { AuthModal } from './components/Auth/AuthModal';
+import { SocialModal } from './components/Social/SocialModal';
 
 type BuilderTab = 'deck' | 'scan' | 'search' | 'precons' | 'import';
 
@@ -81,17 +112,80 @@ export function App() {
   const [lobbyError, setLobbyError] = useState<string | null>(null);
   const [kickedNotice, setKickedNotice] = useState<string | null>(null);
 
-  // Room Lobby Modal state
+  // Room Lobby & Account Modal state
   const [lobbyOpen, setLobbyOpen] = useState(false);
   const [lobbyDeckId, setLobbyDeckId] = useState<string | null>(null);
   const [initialRoomCode, setInitialRoomCode] = useState('');
+  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [authConfig, setAuthConfig] = useState<AuthConfig>({
+    googleClientId: null,
+    storageMode: 'file',
+  });
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [socialModalTab, setSocialModalTab] = useState<'friends' | 'history' | null>(null);
+  const [friends, setFriends] = useState<FriendRecord[]>([]);
+  const [incomingInvites, setIncomingInvites] = useState<RoomInvite[]>([]);
 
   const wsRef = useRef<TabletopWsClient | null>(null);
+  const pendingInviteUserIdRef = useRef<string | null>(null);
 
-  // Persist decks whenever they change
+  // Persist decks locally whenever they change
   useEffect(() => {
     saveDecks(decks);
   }, [decks]);
+
+  // Load auth config and restore active account session + sync cloud decks
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const [cfg, user] = await Promise.all([fetchAuthConfig(), fetchCurrentUser()]);
+      if (cancelled) return;
+      setAuthConfig(cfg);
+      if (user) {
+        setAuthUser(user);
+        setPlayerName(user.displayName || user.username);
+        savePlayerName(user.displayName || user.username);
+        try {
+          const merged = await syncCloudDecks(loadSavedDecks());
+          if (!cancelled) {
+            setDecks(merged);
+            setActiveDeckId((prev) => prev ?? merged[0]?.id ?? null);
+          }
+        } catch {
+          // keep local decks if offline
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Poll live friends online status + in-app room invites every 10s when signed in
+  const refreshSocial = async () => {
+    try {
+      const data = await pollSocialState();
+      setFriends(data.friends);
+      setIncomingInvites(data.invites);
+    } catch {
+      // ignore transient network glitches
+    }
+  };
+
+  useEffect(() => {
+    if (!authUser) {
+      setFriends([]);
+      setIncomingInvites([]);
+      return;
+    }
+    void refreshSocial();
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void refreshSocial();
+      }
+    }, 10_000);
+    return () => clearInterval(timer);
+  }, [authUser]);
 
   // Initialize WebSocket client & auto-reclaim seat on reload / reopened tab if ?room=CODE matches
   useEffect(() => {
@@ -114,6 +208,12 @@ export function App() {
         const url = new URL(window.location.href);
         url.searchParams.set('room', code);
         window.history.replaceState({}, '', url.toString());
+
+        if (pendingInviteUserIdRef.current) {
+          const targetUid = pendingInviteUserIdRef.current;
+          pendingInviteUserIdRef.current = null;
+          void sendRoomInvite(targetUid, code).catch(() => {});
+        }
       },
       onState: (state) => {
         setRoomState(state);
@@ -183,6 +283,25 @@ export function App() {
     };
   }, [tableMode]);
 
+  const handleAuthenticated = async (user: AuthUser) => {
+    setAuthUser(user);
+    setAuthModalOpen(false);
+    setPlayerName(user.displayName || user.username);
+    savePlayerName(user.displayName || user.username);
+    try {
+      const merged = await syncCloudDecks(decks);
+      setDecks(merged);
+      setActiveDeckId((prev) => prev ?? merged[0]?.id ?? null);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleLogout = async () => {
+    await logoutAccount();
+    setAuthUser(null);
+  };
+
   const handleSaveDeck = (updated: Deck) => {
     setDecks((prev) => {
       const exists = prev.some((d) => d.id === updated.id);
@@ -191,6 +310,9 @@ export function App() {
         : [updated, ...prev];
     });
     setActiveDeckId(updated.id);
+    if (authUser) {
+      void saveCloudDeck(updated);
+    }
   };
 
   const handleDeleteDeck = (id: string) => {
@@ -199,6 +321,9 @@ export function App() {
       if (activeDeckId === id) setActiveDeckId(next[0]?.id ?? null);
       return next;
     });
+    if (authUser) {
+      void deleteCloudDeck(id);
+    }
   };
 
   const startSoloSession = (deck: Deck, formatOverride?: 'commander' | '1v1') => {
@@ -264,6 +389,85 @@ export function App() {
   };
 
   const activeDeck = decks.find((d) => d.id === activeDeckId) ?? decks[0] ?? null;
+  const incomingFriendReqCount = friends.filter((f) => f.status === 'incoming_pending').length;
+  const socialBadgeCount = incomingFriendReqCount + incomingInvites.length;
+
+  const handleHostAndInviteFriend = (friendUserId: string) => {
+    pendingInviteUserIdRef.current = friendUserId;
+    const fmt: 'commander' | '1v1' = activeDeck?.format === 'standard' ? '1v1' : 'commander';
+    handleCreateRoom(playerName || authUser?.displayName || 'Planeswalker', fmt, activeDeck ?? undefined, true);
+  };
+
+  const handleAcceptInAppInvite = async (inv: RoomInvite) => {
+    await dismissRoomInvite(inv.id);
+    setIncomingInvites((prev) => prev.filter((i) => i.id !== inv.id));
+    handleJoinRoom(
+      inv.roomCode,
+      playerName || authUser?.displayName || 'Planeswalker',
+      activeDeck ?? undefined
+    );
+  };
+
+  const handleDeclineInAppInvite = async (inv: RoomInvite) => {
+    await dismissRoomInvite(inv.id);
+    setIncomingInvites((prev) => prev.filter((i) => i.id !== inv.id));
+  };
+
+  const renderInAppInviteToasts = () => {
+    const visible = incomingInvites.filter((inv) => inv.roomCode !== roomState?.roomCode);
+    if (visible.length === 0) return null;
+    return (
+      <div className="fixed right-3 bottom-3 z-[350] flex w-[92vw] max-w-sm flex-col gap-2">
+        {visible.map((inv) => (
+          <div
+            key={inv.id}
+            className="flex flex-col gap-2 rounded-2xl border border-amber-400/60 bg-slate-950/95 p-3.5 shadow-2xl backdrop-blur-md"
+          >
+            <div className="flex items-start justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2">
+                <span className="rounded-lg bg-amber-500/20 p-1.5 text-amber-300">
+                  <Bell className="h-4 w-4" />
+                </span>
+                <div>
+                  <div className="font-bold text-slate-100">
+                    {inv.fromDisplayName}{' '}
+                    <span className="font-normal text-slate-400">invited you to play!</span>
+                  </div>
+                  <div className="text-[11px] text-amber-300">
+                    {inv.format === 'commander' ? 'Commander' : '1v1'} · Room{' '}
+                    <span className="font-mono font-bold">{inv.roomCode}</span>
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleDeclineInAppInvite(inv)}
+                className="text-slate-500 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => void handleAcceptInAppInvite(inv)}
+                className="flex-1 rounded-lg bg-amber-500 py-1.5 text-xs font-bold text-slate-950 hover:bg-amber-400"
+              >
+                Join Table
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleDeclineInAppInvite(inv)}
+                className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
+              >
+                Decline
+              </button>
+            </div>
+          </div>
+        ))}
+      </div>
+    );
+  };
 
   // Fullscreen Tabletop Mode
   if (tableMode !== 'none' && roomState) {
@@ -275,9 +479,30 @@ export function App() {
           isSolo={tableMode === 'solo'}
           connectionStatus={wsStatus}
           savedDecks={decks}
+          authUser={authUser}
+          friends={friends}
           onSaveDeck={handleSaveDeck}
           onAction={handleTableAction}
           onKickPlayer={(targetPlayerId) => wsRef.current?.kickPlayer(targetPlayerId)}
+          onInviteFriend={async (friendUserId) => {
+            await sendRoomInvite(friendUserId, roomState.roomCode);
+          }}
+          onSaveGameHistory={async (winnerName, notes) => {
+            await saveGameToHistory({
+              roomCode: roomState.roomCode,
+              format: roomState.format,
+              turns: roomState.turnNumber,
+              players: roomState.players.map((p) => ({
+                userId: p.userId,
+                name: p.name,
+                deckName: p.deckName,
+                finalLife: p.life,
+                isWinner: Boolean(winnerName && p.name === winnerName),
+              })),
+              winnerName,
+              notes,
+            });
+          }}
           onOpenOnlineLobby={() => {
             setLobbyDeckId(activeDeck?.id ?? null);
             setLobbyError(null);
@@ -285,6 +510,7 @@ export function App() {
           }}
           onExit={handleExitTable}
         />
+        {renderInAppInviteToasts()}
         {lobbyOpen && (
           <RoomLobbyModal
             decks={decks}
@@ -362,6 +588,60 @@ export function App() {
               <Users className="h-3.5 w-3.5" />
               Online Room
             </button>
+
+            {authUser ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setSocialModalTab('friends')}
+                  className="relative flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-semibold text-slate-200 hover:border-amber-500/60 hover:bg-slate-800"
+                >
+                  <Trophy className="h-3.5 w-3.5 text-amber-400" />
+                  Friends & History
+                  {socialBadgeCount > 0 && (
+                    <span className="rounded-full bg-red-500 px-1.5 text-[10px] font-bold text-white">
+                      {socialBadgeCount}
+                    </span>
+                  )}
+                </button>
+                <div className="flex items-center gap-1.5 rounded-lg border border-emerald-500/35 bg-emerald-950/30 px-2.5 py-1 text-xs">
+                  {authUser.avatarUrl ? (
+                    <img
+                      src={authUser.avatarUrl}
+                      alt={authUser.displayName}
+                      className="h-5 w-5 rounded-full object-cover"
+                    />
+                  ) : (
+                    <span className="flex h-5 w-5 items-center justify-center rounded-full bg-amber-500/25 text-[10px] font-bold text-amber-300">
+                      {authUser.displayName.slice(0, 1).toUpperCase()}
+                    </span>
+                  )}
+                  <span className="max-w-[110px] truncate font-semibold text-slate-100">
+                    {authUser.displayName}
+                  </span>
+                  <span title="Decks synced to your account">
+                    <Cloud className="h-3.5 w-3.5 text-emerald-400" />
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void handleLogout()}
+                    title="Sign out"
+                    className="ml-0.5 rounded p-0.5 text-slate-400 hover:bg-slate-800 hover:text-white"
+                  >
+                    <LogOut className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setAuthModalOpen(true)}
+                className="flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-semibold text-slate-200 hover:border-amber-500/60 hover:bg-slate-800"
+              >
+                <User className="h-3.5 w-3.5 text-amber-400" />
+                Sign In
+              </button>
+            )}
           </div>
         </div>
       </header>
@@ -416,6 +696,30 @@ export function App() {
           onClose={() => setLobbyOpen(false)}
         />
       )}
+
+      {/* Account Sign In / Register / Google Login Modal */}
+      {authModalOpen && (
+        <AuthModal
+          authConfig={authConfig}
+          onAuthenticated={(u) => void handleAuthenticated(u)}
+          onClose={() => setAuthModalOpen(false)}
+        />
+      )}
+
+      {/* Friends & Match History Modal */}
+      {authUser && socialModalTab && (
+        <SocialModal
+          authUser={authUser}
+          friends={friends}
+          activeRoomCode={null}
+          initialTab={socialModalTab}
+          onRefreshSocial={() => void refreshSocial()}
+          onHostAndInviteFriend={handleHostAndInviteFriend}
+          onClose={() => setSocialModalTab(null)}
+        />
+      )}
+
+      {renderInAppInviteToasts()}
     </div>
   );
 }

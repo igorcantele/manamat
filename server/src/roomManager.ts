@@ -21,6 +21,7 @@ interface ConnectedClient {
 interface ManagedRoom {
   state: RoomState;
   isPublic: boolean;
+  createdAt: number;
   clients: Map<string, WebSocket>; // playerId -> ws
   lastActiveAtByPlayer: Map<string, number>;
   disconnectedAtByPlayer: Map<string, number>;
@@ -137,18 +138,64 @@ export class RoomManager {
     return list.sort((a, b) => b.playerCount - a.playerCount);
   }
 
+  public isUserCurrentlyInAnyRoom(userId: string): boolean {
+    for (const room of this.rooms.values()) {
+      if (room.state.players.some((p) => p.userId === userId && p.connected)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  public getRoomForHistory(roomCode: string): {
+    roomCode: string;
+    format: 'commander' | '1v1';
+    startedAt: number;
+    turns: number;
+    players: Array<{ userId?: string; name: string; deckName?: string; finalLife: number }>;
+  } | null {
+    const room = this.rooms.get(roomCode.trim().toUpperCase());
+    if (!room) return null;
+    return {
+      roomCode: room.state.roomCode,
+      format: room.state.format,
+      startedAt: room.createdAt,
+      turns: room.state.turnNumber,
+      players: room.state.players.map((p) => ({
+        userId: p.userId,
+        name: p.name,
+        deckName: p.deckName,
+        finalLife: p.life,
+      })),
+    };
+  }
+
+  public appendSystemLog(roomCode: string, message: string): void {
+    const room = this.rooms.get(roomCode.trim().toUpperCase());
+    if (!room) return;
+    room.state = {
+      ...room.state,
+      log: [
+        ...room.state.log,
+        { id: makeId('log'), timestamp: Date.now(), kind: 'system' as const, message },
+      ].slice(-150),
+    };
+    this.broadcastState(room);
+  }
+
   public createRoom(
     ws: WebSocket,
     playerName: string,
     format: 'commander' | '1v1',
     deck?: Deck,
-    isPublic = true
+    isPublic = true,
+    userId?: string
   ): void {
     this.detachSocket(ws);
     const roomCode = this.generateRoomCode();
     const playerId = makeId('p');
     const now = Date.now();
-    let state = createInitialRoomState(roomCode, format, playerId, playerName);
+    let state = createInitialRoomState(roomCode, format, playerId, playerName, userId);
     if (deck) {
       state = applyTableAction(state, playerId, { type: 'LOAD_DECK', deck, resetLife: true });
     }
@@ -156,6 +203,7 @@ export class RoomManager {
     const managed: ManagedRoom = {
       state,
       isPublic,
+      createdAt: now,
       clients: new Map([[playerId, ws]]),
       lastActiveAtByPlayer: new Map([[playerId, now]]),
       disconnectedAtByPlayer: new Map(),
@@ -177,7 +225,8 @@ export class RoomManager {
     rawCode: string,
     playerName: string,
     existingPlayerId?: string,
-    deck?: Deck
+    deck?: Deck,
+    userId?: string
   ): void {
     const roomCode = rawCode.trim().toUpperCase();
     const room = this.rooms.get(roomCode);
@@ -190,9 +239,10 @@ export class RoomManager {
     const now = Date.now();
     const trimmedName = playerName.trim();
 
-    // Reclaim seat if existingPlayerId matches OR if a disconnected seat has the exact same name
+    // Reclaim seat if existingPlayerId matches, userId matches, OR a disconnected seat has the exact same name
     const reclaimTarget =
       (existingPlayerId && room.state.players.find((p) => p.id === existingPlayerId)) ||
+      (userId && room.state.players.find((p) => p.userId === userId)) ||
       (trimmedName &&
         room.state.players.find(
           (p) => !p.connected && p.name.toLowerCase() === trimmedName.toLowerCase()
@@ -264,7 +314,8 @@ export class RoomManager {
       playerId,
       playerName,
       room.state.players.length,
-      room.state.startingLife
+      room.state.startingLife,
+      userId
     );
 
     room.state = {

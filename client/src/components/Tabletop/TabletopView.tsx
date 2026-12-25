@@ -34,12 +34,16 @@ import {
   X,
   MoreHorizontal,
   UserX,
+  Trophy,
+  UserPlus,
 } from 'lucide-react';
 import {
   PHASES,
+  type AuthUser,
   type CardDefinition,
   type CardInstance,
   type Deck,
+  type FriendRecord,
   type ManaPool,
   type RoomState,
   type TableAction,
@@ -65,9 +69,13 @@ interface TabletopViewProps {
   isSolo: boolean;
   connectionStatus: string;
   savedDecks: Deck[];
+  authUser?: AuthUser | null;
+  friends?: FriendRecord[];
   onSaveDeck: (deck: Deck) => void;
   onAction: (action: TableAction) => void;
   onKickPlayer?: (targetPlayerId: string) => void;
+  onInviteFriend?: (friendUserId: string) => Promise<void>;
+  onSaveGameHistory?: (winnerName?: string, notes?: string) => Promise<void>;
   onOpenOnlineLobby?: () => void;
   onExit: () => void;
 }
@@ -87,9 +95,13 @@ export const TabletopView: React.FC<TabletopViewProps> = ({
   isSolo,
   connectionStatus,
   savedDecks,
+  authUser,
+  friends = [],
   onSaveDeck,
   onAction,
   onKickPlayer,
+  onInviteFriend,
+  onSaveGameHistory,
   onOpenOnlineLobby,
   onExit,
 }) => {
@@ -124,6 +136,12 @@ export const TabletopView: React.FC<TabletopViewProps> = ({
   const [showCounters, setShowCounters] = useState(false);
   const [showLoadDeckTab, setShowLoadDeckTab] = useState<LoadDeckTab | null>(null);
   const [showPlayersModal, setShowPlayersModal] = useState(false);
+  const [showSaveGameModal, setShowSaveGameModal] = useState(false);
+  const [winnerChoice, setWinnerChoice] = useState('');
+  const [gameNotes, setGameNotes] = useState('');
+  const [savingGame, setSavingGame] = useState(false);
+  const [gameSavedFeedback, setGameSavedFeedback] = useState(false);
+  const [invitedFriendIds, setInvitedFriendIds] = useState<Record<string, boolean>>({});
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [scryCount, setScryCount] = useState<number | null>(null);
   const [zoneBrowser, setZoneBrowser] = useState<{
@@ -884,6 +902,23 @@ export const TabletopView: React.FC<TabletopViewProps> = ({
               className="rounded-lg border border-red-500/40 bg-red-950/50 px-2 py-1 text-[11px] font-semibold text-red-300 hover:bg-red-900/60"
             >
               Clear Arrows ({roomState.arrows.length})
+            </button>
+          )}
+          {authUser && onSaveGameHistory && (
+            <button
+              type="button"
+              onClick={() => {
+                setWinnerChoice('');
+                setGameNotes('');
+                setShowSaveGameModal(true);
+              }}
+              className="flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs font-semibold text-amber-300 hover:bg-slate-800"
+              title="Record this match in Game History"
+            >
+              <Trophy className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">
+                {gameSavedFeedback ? 'Saved!' : 'Save Game'}
+              </span>
             </button>
           )}
           <button
@@ -2574,6 +2609,146 @@ export const TabletopView: React.FC<TabletopViewProps> = ({
                   )}
                 </div>
               ))}
+            </div>
+
+            {/* In-App Friend Invites directly from the table */}
+            {!isSolo && authUser && onInviteFriend && (
+              <div className="border-t border-slate-800 pt-3 space-y-2">
+                <h4 className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-amber-400">
+                  <UserPlus className="h-3.5 w-3.5" />
+                  Invite Friends In-App
+                </h4>
+                {friends.filter((f) => f.status === 'accepted').length === 0 ? (
+                  <p className="text-[11px] text-slate-500">
+                    Add friends from the main bar's Friends menu to invite them directly with 1 click.
+                  </p>
+                ) : (
+                  <div className="max-h-40 space-y-1.5 overflow-y-auto">
+                    {friends
+                      .filter((f) => f.status === 'accepted')
+                      .sort((a, b) => Number(b.online) - Number(a.online))
+                      .map((f) => (
+                        <div
+                          key={f.userId}
+                          className="flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-900/50 px-2.5 py-1.5"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span
+                              className={`h-2 w-2 rounded-full shrink-0 ${
+                                f.online ? 'bg-emerald-400' : 'bg-slate-600'
+                              }`}
+                            />
+                            <span className="truncate font-semibold text-slate-200">
+                              {f.displayName}
+                            </span>
+                            <span className="text-[10px] text-slate-500">@{f.username}</span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await onInviteFriend(f.userId);
+                              setInvitedFriendIds((prev) => ({ ...prev, [f.userId]: true }));
+                              setTimeout(() => {
+                                setInvitedFriendIds((prev) => ({ ...prev, [f.userId]: false }));
+                              }, 4000);
+                            }}
+                            className="shrink-0 rounded-lg bg-amber-500 px-2.5 py-1 text-[11px] font-bold text-slate-950 hover:bg-amber-400"
+                          >
+                            {invitedFriendIds[f.userId] ? 'Sent ✓' : 'Invite'}
+                          </button>
+                        </div>
+                      ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Save Finished Game to Match History Modal */}
+      {showSaveGameModal && onSaveGameHistory && (
+        <div
+          onClick={() => setShowSaveGameModal(false)}
+          className="fixed inset-0 z-[300] flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-2xl border border-slate-700 bg-slate-950 p-4 text-xs shadow-2xl space-y-3"
+          >
+            <div className="flex items-center justify-between border-b border-slate-800 pb-2">
+              <h3 className="flex items-center gap-2 text-sm font-bold text-amber-300">
+                <Trophy className="h-4 w-4" />
+                Save Game to Match History
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowSaveGameModal(false)}
+                className="text-slate-400 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="text-[11px] text-slate-400">
+              Records Turn {roomState.turnNumber}, decks played, and final life totals to the history of every logged-in player at this table.
+            </p>
+            <div>
+              <label className="mb-1 block font-medium text-slate-300">Winner (optional)</label>
+              <select
+                value={winnerChoice}
+                onChange={(e) => setWinnerChoice(e.target.value)}
+                className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-slate-100"
+              >
+                <option value="">— Draw / No Winner Recorded —</option>
+                {roomState.players.map((p) => (
+                  <option key={p.id} value={p.name}>
+                    {p.name} (♥ {p.life})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="mb-1 block font-medium text-slate-300">
+                Match Note (optional)
+              </label>
+              <input
+                type="text"
+                maxLength={180}
+                value={gameNotes}
+                onChange={(e) => setGameNotes(e.target.value)}
+                placeholder="e.g. Éowyn human army lethal on turn 8!"
+                className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-slate-100"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setShowSaveGameModal(false)}
+                className="rounded-lg border border-slate-700 px-3.5 py-2 text-slate-300 hover:bg-slate-800"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={savingGame}
+                onClick={async () => {
+                  setSavingGame(true);
+                  try {
+                    await onSaveGameHistory(
+                      winnerChoice || undefined,
+                      gameNotes.trim() || undefined
+                    );
+                    setGameSavedFeedback(true);
+                    setTimeout(() => setGameSavedFeedback(false), 3000);
+                    setShowSaveGameModal(false);
+                  } finally {
+                    setSavingGame(false);
+                  }
+                }}
+                className="rounded-lg bg-amber-500 px-4 py-2 font-bold text-slate-950 hover:bg-amber-400 disabled:opacity-45"
+              >
+                {savingGame ? 'Saving...' : 'Save to History'}
+              </button>
             </div>
           </div>
         </div>

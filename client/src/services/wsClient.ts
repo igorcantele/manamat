@@ -5,6 +5,7 @@ import type {
   ServerWsMessage,
   TableAction,
 } from '@shared/types';
+import { getStoredAuthToken } from './authClient';
 
 export type WsConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'error';
 
@@ -147,7 +148,14 @@ export class TabletopWsClient {
   ): void {
     this.session = null;
     this.connectAndSend(
-      { type: 'CREATE_ROOM', playerName, format, deck, isPublic },
+      {
+        type: 'CREATE_ROOM',
+        playerName,
+        format,
+        deck,
+        isPublic,
+        authToken: getStoredAuthToken() ?? undefined,
+      },
       playerName
     );
   }
@@ -159,7 +167,14 @@ export class TabletopWsClient {
     deck?: Deck
   ): void {
     this.connectAndSend(
-      { type: 'JOIN_ROOM', roomCode, playerName, playerId, deck },
+      {
+        type: 'JOIN_ROOM',
+        roomCode,
+        playerName,
+        playerId,
+        deck,
+        authToken: getStoredAuthToken() ?? undefined,
+      },
       playerName
     );
   }

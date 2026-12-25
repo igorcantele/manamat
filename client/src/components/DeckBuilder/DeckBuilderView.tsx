@@ -209,9 +209,9 @@ export const DeckBuilderView: React.FC<DeckBuilderViewProps> = ({
   const sideboard = activeDeck?.cards.filter((e) => e.board === 'sideboard') ?? [];
 
   return (
-    <div className="mx-auto flex w-full max-w-[1600px] flex-1 flex-col gap-3 sm:gap-4 p-2.5 sm:p-4 lg:flex-row">
-      {/* Left Sidebar: Saved Decks (Collapsible compact bar on mobile!) */}
-      <aside className="flex w-full flex-col gap-3 rounded-2xl border border-slate-800/90 bg-slate-900/50 p-3 lg:w-64 lg:shrink-0">
+    <div className="mx-auto flex w-full max-w-[1600px] flex-1 flex-col gap-3 sm:gap-4 p-2.5 sm:p-4 lg:flex-row lg:items-start">
+      {/* Left Sidebar: Saved Decks + Always-Visible Sticky Card Preview on Laptop/Desktop */}
+      <aside className="flex w-full flex-col gap-3 rounded-2xl border border-slate-800/90 bg-slate-900/50 p-3 lg:sticky lg:top-[72px] lg:w-72 lg:max-h-[calc(100vh-88px)] lg:shrink-0 lg:overflow-y-auto">
         <div className="flex items-center justify-between gap-2">
           <button
             type="button"
@@ -258,7 +258,7 @@ export const DeckBuilderView: React.FC<DeckBuilderViewProps> = ({
         <div
           className={`${
             mobileDecksOpen ? 'flex' : 'hidden lg:flex'
-          } flex-col gap-1.5 max-h-[240px] overflow-y-auto lg:max-h-none lg:flex-1`}
+          } flex-col gap-1.5 max-h-[240px] overflow-y-auto lg:max-h-[26vh]`}
         >
           {decks.length === 0 ? (
             <div className="rounded-xl border border-dashed border-slate-800 p-4 text-center text-xs text-slate-500">
@@ -330,8 +330,8 @@ export const DeckBuilderView: React.FC<DeckBuilderViewProps> = ({
           )}
         </div>
 
-        {/* Hover Card Inspector inside sidebar on desktop */}
-        <div className="hidden lg:block pt-2 border-t border-slate-800/80">
+        {/* Always-Visible Card Inspector inside sticky sidebar on desktop/laptop */}
+        <div className="hidden lg:block shrink-0 pt-2 border-t border-slate-800/80">
           <CardPreviewPane card={hoveredCard} compact={false} />
         </div>
       </aside>

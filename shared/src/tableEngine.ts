@@ -35,10 +35,12 @@ export function createPlayerState(
   id: string,
   name: string,
   seatIndex: number,
-  startingLife: number
+  startingLife: number,
+  userId?: string
 ): PlayerState {
   return {
     id,
+    userId,
     name: name.trim() || `Player ${seatIndex + 1}`,
     color: PLAYER_COLORS[seatIndex % PLAYER_COLORS.length],
     connected: true,
@@ -67,10 +69,11 @@ export function createInitialRoomState(
   roomCode: string,
   format: 'commander' | '1v1',
   hostId: string,
-  hostName: string
+  hostName: string,
+  hostUserId?: string
 ): RoomState {
   const startingLife = format === 'commander' ? 40 : 20;
-  const host = createPlayerState(hostId, hostName, 0, startingLife);
+  const host = createPlayerState(hostId, hostName, 0, startingLife, hostUserId);
   return {
     roomCode,
     hostId,

@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import WebSocket from 'ws';
@@ -197,9 +199,10 @@ test('tableEngine manual operations and multiplayer privacy sanitizer', () => {
 
 test('Live HTTP API + 2-player WebSocket room sync & privacy', async () => {
   const testPort = 3491;
+  const tmpStoreFile = path.join(os.tmpdir(), `manamat-test-${Date.now()}.json`);
   const serverEntry = path.join(rootDir, 'server/dist/server/src/index.js');
   const proc = spawn(process.execPath, [serverEntry], {
-    env: { ...process.env, PORT: String(testPort) },
+    env: { ...process.env, PORT: String(testPort), DATA_FILE: tmpStoreFile },
     stdio: 'pipe',
   });
 
@@ -370,12 +373,167 @@ test('Live HTTP API + 2-player WebSocket room sync & privacy', async () => {
     assert.match(charlieKicked.reason, /kicked/i);
     assert.equal(afterKick.state.players.length, 2);
 
+    // 10. Account registration, login, cloud deck sync, and logout
+    const regRes = await fetch(`http://127.0.0.1:${testPort}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'igor_test', password: 'secretpassword', displayName: 'Igor' }),
+    });
+    assert.equal(regRes.status, 201);
+    const regData = await regRes.json();
+    assert.ok(regData.token);
+    assert.equal(regData.user.username, 'igor_test');
+
+    // Duplicate username rejected
+    const dupRes = await fetch(`http://127.0.0.1:${testPort}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'IGOR_TEST', password: 'secretpassword' }),
+    });
+    assert.equal(dupRes.status, 409);
+
+    // Wrong password rejected
+    const badLogin = await fetch(`http://127.0.0.1:${testPort}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'igor_test', password: 'wrongpassword' }),
+    });
+    assert.equal(badLogin.status, 401);
+
+    // Valid login + save & read cloud deck
+    const okLogin = await fetch(`http://127.0.0.1:${testPort}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'igor_test', password: 'secretpassword' }),
+    });
+    assert.equal(okLogin.status, 200);
+    const loginData = await okLogin.json();
+    const authHdr = {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${loginData.token}`,
+    };
+
+    const sampleDeck = makeSampleDeck();
+    const putDeck = await fetch(
+      `http://127.0.0.1:${testPort}/api/decks/${encodeURIComponent(sampleDeck.id)}`,
+      { method: 'PUT', headers: authHdr, body: JSON.stringify(sampleDeck) }
+    );
+    assert.equal(putDeck.status, 200);
+
+    const listDecks = await fetch(`http://127.0.0.1:${testPort}/api/decks`, {
+      headers: authHdr,
+    }).then((r) => r.json());
+    assert.equal(listDecks.decks.length, 1);
+    assert.equal(listDecks.decks[0].name, sampleDeck.name);
+
+    // 11. Friends, In-App Room Invite & Shared Game History between 2 accounts
+    const regFriend = await fetch(`http://127.0.0.1:${testPort}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'friend_test', password: 'secretpassword', displayName: 'Elena' }),
+    }).then((r) => r.json());
+    const friendHdr = {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${regFriend.token}`,
+    };
+
+    // Igor requests Elena -> Elena accepts -> both see accepted friendship
+    const reqF = await fetch(`http://127.0.0.1:${testPort}/api/friends/request`, {
+      method: 'POST',
+      headers: authHdr,
+      body: JSON.stringify({ username: 'friend_test' }),
+    });
+    assert.equal(reqF.status, 200);
+
+    const accF = await fetch(`http://127.0.0.1:${testPort}/api/friends/respond`, {
+      method: 'POST',
+      headers: friendHdr,
+      body: JSON.stringify({ userId: loginData.user.id, accept: true }),
+    });
+    assert.equal(accF.status, 200);
+
+    // Igor creates a room authenticated, invites Elena in-app -> Elena sees invite on poll!
+    const wsIgor = new WebSocket(`ws://127.0.0.1:${testPort}/ws`);
+    await new Promise((res, rej) => { wsIgor.once('open', res); wsIgor.once('error', rej); });
+    const igorJoinedP = waitMessage(wsIgor, (m) => m.type === 'ROOM_JOINED');
+    wsIgor.send(
+      JSON.stringify({
+        type: 'CREATE_ROOM',
+        playerName: 'Igor',
+        format: 'commander',
+        authToken: loginData.token,
+      })
+    );
+    const igorJoined = await igorJoinedP;
+
+    const invRes = await fetch(`http://127.0.0.1:${testPort}/api/invites`, {
+      method: 'POST',
+      headers: authHdr,
+      body: JSON.stringify({ toUserId: regFriend.user.id, roomCode: igorJoined.roomCode }),
+    });
+    assert.equal(invRes.status, 201);
+
+    const elenaSocial = await fetch(`http://127.0.0.1:${testPort}/api/social/poll`, {
+      headers: friendHdr,
+    }).then((r) => r.json());
+    assert.equal(elenaSocial.friends.length, 1);
+    assert.equal(elenaSocial.friends[0].status, 'accepted');
+    assert.equal(elenaSocial.invites.length, 1);
+    assert.equal(elenaSocial.invites[0].roomCode, igorJoined.roomCode);
+
+    // Elena joins via WS with her authToken -> Igor saves game -> BOTH accounts get the match in history!
+    const wsElena = new WebSocket(`ws://127.0.0.1:${testPort}/ws`);
+    await new Promise((res, rej) => { wsElena.once('open', res); wsElena.once('error', rej); });
+    const elenaJoinedP = waitMessage(wsElena, (m) => m.type === 'ROOM_JOINED');
+    wsElena.send(
+      JSON.stringify({
+        type: 'JOIN_ROOM',
+        roomCode: igorJoined.roomCode,
+        playerName: 'Elena',
+        authToken: regFriend.token,
+      })
+    );
+    await elenaJoinedP;
+
+    const histPost = await fetch(`http://127.0.0.1:${testPort}/api/history`, {
+      method: 'POST',
+      headers: authHdr,
+      body: JSON.stringify({
+        roomCode: igorJoined.roomCode,
+        winnerName: 'Elena',
+        notes: 'Great Commander game',
+      }),
+    });
+    assert.equal(histPost.status, 201);
+
+    const [igorHist, elenaHist] = await Promise.all([
+      fetch(`http://127.0.0.1:${testPort}/api/history`, { headers: authHdr }).then((r) => r.json()),
+      fetch(`http://127.0.0.1:${testPort}/api/history`, { headers: friendHdr }).then((r) => r.json()),
+    ]);
+    assert.equal(igorHist.history.length, 1);
+    assert.equal(elenaHist.history.length, 1);
+    assert.equal(elenaHist.history[0].winnerName, 'Elena');
+    assert.equal(elenaHist.history[0].players.length, 2);
+
+    wsIgor.close();
+    wsElena.close();
+
+    await fetch(`http://127.0.0.1:${testPort}/api/auth/logout`, {
+      method: 'POST',
+      headers: authHdr,
+    });
+    const afterLogout = await fetch(`http://127.0.0.1:${testPort}/api/auth/me`, {
+      headers: authHdr,
+    });
+    assert.equal(afterLogout.status, 401);
+
     aliceWs2.close();
     bobWs.close();
     charlieWs.close();
     danaWs.close();
   } finally {
     proc.kill();
+    try { fs.unlinkSync(tmpStoreFile); } catch {}
   }
 });
 
