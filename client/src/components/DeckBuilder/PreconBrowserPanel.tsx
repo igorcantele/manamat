@@ -12,6 +12,7 @@ import {
 import type { Deck, ImportedDeckPayload, PreconSummary } from '@shared/types';
 import { makeId } from '@shared/tableEngine';
 import { resolveDeckEntries } from '../../services/scryfall';
+import { authHeaders } from '../../services/authClient';
 
 interface PreconBrowserPanelProps {
   onImportDeck: (deck: Deck) => void;
@@ -43,6 +44,7 @@ export const PreconBrowserPanel: React.FC<PreconBrowserPanelProps> = ({
         if (selectedType !== 'all') params.set('type', selectedType);
         params.set('limit', '80');
         const res = await fetch(`/api/precons?${params.toString()}`, {
+          headers: authHeaders(),
           signal: controller.signal,
         });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -82,7 +84,9 @@ export const PreconBrowserPanel: React.FC<PreconBrowserPanelProps> = ({
     setProgress({ resolved: 0, total: 1 });
 
     try {
-      const res = await fetch(`/api/precons/${encodeURIComponent(precon.fileName)}`);
+      const res = await fetch(`/api/precons/${encodeURIComponent(precon.fileName)}`, {
+        headers: authHeaders(),
+      });
       const payload = (await res.json()) as ImportedDeckPayload & { error?: string };
       if (!res.ok || payload.error) {
         throw new Error(payload.error || `HTTP ${res.status}`);

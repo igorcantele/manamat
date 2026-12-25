@@ -28,12 +28,18 @@ declare global {
 
 interface AuthModalProps {
   authConfig: AuthConfig;
+  fullPage?: boolean;
+  pendingRoomCode?: string;
+  notice?: string | null;
   onAuthenticated: (user: AuthUser) => void;
-  onClose: () => void;
+  onClose?: () => void;
 }
 
 export const AuthModal: React.FC<AuthModalProps> = ({
   authConfig,
+  fullPage = false,
+  pendingRoomCode,
+  notice,
   onAuthenticated,
   onClose,
 }) => {
@@ -128,31 +134,45 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     }
   };
 
-  return (
+  const cardContent = (
     <div
-      onClick={onClose}
-      className="fixed inset-0 z-[300] flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
+      onClick={(e) => e.stopPropagation()}
+      className="w-full max-w-md rounded-2xl border border-slate-700/90 bg-slate-950/95 p-6 shadow-2xl"
     >
-      <div
-        onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-md rounded-2xl border border-slate-700 bg-slate-950 p-5 shadow-2xl"
-      >
-        <div className="mb-4 flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <div className="rounded-lg bg-amber-500/15 p-2 text-amber-400">
-              <Cloud className="h-4 w-4" />
-            </div>
-            <div>
-              <h3 className="text-sm font-bold text-slate-100">ManaMat Account</h3>
-              <p className="text-[11px] text-slate-400">
-                Save & sync your decks across laptop and phone
-              </p>
-            </div>
+      <div className="mb-5 flex items-center justify-between">
+        <div className="flex items-center gap-3">
+          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-amber-400 to-amber-600 text-slate-950 shadow-lg shadow-amber-500/20">
+            {fullPage ? <Sparkles className="h-5 w-5" /> : <Cloud className="h-4 w-4" />}
           </div>
+          <div>
+            <h1 className="font-display text-lg font-bold tracking-wide text-amber-300 leading-none">
+              ManaMat
+            </h1>
+            <p className="mt-1 text-[11px] text-slate-400">
+              Sign in to build decks, scan cards & join tables
+            </p>
+          </div>
+        </div>
+        {!fullPage && onClose && (
           <button type="button" onClick={onClose} className="text-slate-400 hover:text-white">
             <X className="h-4 w-4" />
           </button>
+        )}
+      </div>
+
+      {pendingRoomCode && (
+        <div className="mb-3 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+          Sign in or create an account to join room{' '}
+          <strong className="font-mono text-amber-300">{pendingRoomCode}</strong>.
         </div>
+      )}
+
+      {notice && (
+        <div className="mb-3 flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-950/35 p-2.5 text-xs text-amber-100">
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+          <span>{notice}</span>
+        </div>
+      )}
 
         {/* Mode Switcher */}
         <div className="mb-4 grid grid-cols-2 gap-1 rounded-xl border border-slate-800 bg-slate-900 p-1 text-xs">
@@ -293,10 +313,26 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           </>
         )}
 
-        <p className="mt-3 text-center text-[10px] text-slate-500">
-          Any decks you built as a guest will automatically merge into your account when you sign in.
+        <p className="mt-4 text-center text-[10px] text-slate-500">
+          Your decks, friends, and match history are saved to your account.
         </p>
       </div>
+  );
+
+  if (fullPage) {
+    return (
+      <div className="playmat-surface flex min-h-[100dvh] w-full flex-col items-center justify-center p-4">
+        {cardContent}
+      </div>
+    );
+  }
+
+  return (
+    <div
+      onClick={onClose}
+      className="fixed inset-0 z-[300] flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
+    >
+      {cardContent}
     </div>
   );
 };

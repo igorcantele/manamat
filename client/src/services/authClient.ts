@@ -27,7 +27,7 @@ export function setStoredAuthToken(token: string | null): void {
   }
 }
 
-function authHeaders(extra?: Record<string, string>): Record<string, string> {
+export function authHeaders(extra?: Record<string, string>): Record<string, string> {
   const token = getStoredAuthToken();
   return {
     ...(extra ?? {}),

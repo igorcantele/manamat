@@ -7,7 +7,11 @@ import cors from 'cors';
 import { WebSocketServer, type WebSocket } from 'ws';
 import type { ClientWsMessage } from '../../shared/src/index.js';
 import { createImportRouter } from './importRoutes.js';
-import { createAuthAndDeckRouter, resolveUserByRawToken } from './authRoutes.js';
+import {
+  createAuthAndDeckRouter,
+  resolveAuthenticatedUser,
+  resolveUserByRawToken,
+} from './authRoutes.js';
 import { createSocialRouter } from './socialRoutes.js';
 import { createAppStore } from './store.js';
 import { RoomManager } from './roomManager.js';
@@ -26,12 +30,23 @@ app.get('/api/health', (_req, res) => {
   res.json({ ok: true, service: 'manamat-server', storage: appStore.mode });
 });
 
-app.get('/api/rooms', (_req, res) => {
+// Auth middleware protecting all non-auth API routes (precons, rooms, URL import)
+const requireAuth: express.RequestHandler = async (req, res, next) => {
+  const auth = await resolveAuthenticatedUser(req, appStore);
+  if (!auth) {
+    res.status(401).json({ error: 'Authentication required. Please sign in.' });
+    return;
+  }
+  next();
+};
+
+app.get('/api/rooms', requireAuth, (_req, res) => {
   res.json({ rooms: roomManager.listOpenPublicRooms() });
 });
 
-app.get('/api/rooms/:code', (req, res) => {
-  const summary = roomManager.getRoomSummary(req.params.code);
+app.get('/api/rooms/:code', requireAuth, (req, res) => {
+  const code = Array.isArray(req.params.code) ? req.params.code[0] : req.params.code;
+  const summary = roomManager.getRoomSummary(code);
   if (!summary) {
     res.status(404).json({ error: 'Room not found' });
     return;
@@ -41,16 +56,17 @@ app.get('/api/rooms/:code', (req, res) => {
 
 // Allows browser pagehide/sendBeacon to cleanly remove a player when closing the website
 app.post('/api/rooms/:code/leave', (req, res) => {
+  const code = Array.isArray(req.params.code) ? req.params.code[0] : req.params.code;
   const playerId = String(req.body?.playerId ?? '').trim();
   if (playerId) {
-    roomManager.leaveByPlayerId(req.params.code, playerId);
+    roomManager.leaveByPlayerId(code, playerId);
   }
   res.status(204).end();
 });
 
 app.use('/api', createAuthAndDeckRouter(appStore));
 app.use('/api', createSocialRouter(appStore, roomManager));
-app.use('/api', createImportRouter());
+app.use('/api', requireAuth, createImportRouter());
 
 // Serve built client static assets if present (production single-server mode)
 const candidateDistDirs = [
@@ -96,25 +112,33 @@ wss.on('connection', (ws) => {
       switch (msg.type) {
         case 'CREATE_ROOM': {
           const authUser = await resolveUserByRawToken(appStore, msg.authToken);
+          if (!authUser) {
+            ws.send(JSON.stringify({ type: 'ERROR', message: 'Please sign in to create a room.' }));
+            return;
+          }
           roomManager.createRoom(
             ws,
             msg.playerName,
             msg.format,
             msg.deck,
             msg.isPublic !== false,
-            authUser?.id
+            authUser.id
           );
           break;
         }
         case 'JOIN_ROOM': {
           const authUser = await resolveUserByRawToken(appStore, msg.authToken);
+          if (!authUser) {
+            ws.send(JSON.stringify({ type: 'ERROR', message: 'Please sign in to join a room.' }));
+            return;
+          }
           roomManager.joinRoom(
             ws,
             msg.roomCode,
             msg.playerName,
             msg.playerId,
             msg.deck,
-            authUser?.id
+            authUser.id
           );
           break;
         }

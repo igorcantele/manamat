@@ -11,6 +11,7 @@ import type { Deck, ImportedDeckPayload } from '@shared/types';
 import { parseDecklistText } from '@shared/deckParser';
 import { makeId } from '@shared/tableEngine';
 import { resolveDeckEntries } from '../../services/scryfall';
+import { authHeaders } from '../../services/authClient';
 
 interface ImportDeckPanelProps {
   onImportDeck: (deck: Deck, mode: 'new' | 'merge') => void;
@@ -87,7 +88,7 @@ export const ImportDeckPanel: React.FC<ImportDeckPanelProps> = ({
     try {
       const res = await fetch('/api/import-url', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ url: urlInput.trim() }),
       });
       const data = (await res.json()) as ImportedDeckPayload & { error?: string };

@@ -11,6 +11,7 @@ import {
   Lock,
 } from 'lucide-react';
 import type { Deck, OpenRoomSummary } from '@shared/types';
+import { authHeaders } from '../../services/authClient';
 
 interface RoomLobbyModalProps {
   decks: Deck[];
@@ -59,7 +60,7 @@ export const RoomLobbyModal: React.FC<RoomLobbyModalProps> = ({
   const fetchOpenRooms = useCallback(async () => {
     setLoadingRooms(true);
     try {
-      const res = await fetch('/api/rooms');
+      const res = await fetch('/api/rooms', { headers: authHeaders() });
       if (res.ok) {
         const data = (await res.json()) as { rooms?: OpenRoomSummary[] };
         setOpenRooms(data.rooms ?? []);
@@ -86,6 +87,7 @@ export const RoomLobbyModal: React.FC<RoomLobbyModalProps> = ({
     const timer = window.setTimeout(async () => {
       try {
         const res = await fetch(`/api/rooms/${encodeURIComponent(cleaned)}`, {
+          headers: authHeaders(),
           signal: controller.signal,
         });
         if (res.ok) {

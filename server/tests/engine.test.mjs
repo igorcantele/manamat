@@ -230,18 +230,41 @@ test('Live HTTP API + 2-player WebSocket room sync & privacy', async () => {
       });
     });
 
-    // 1. Check /api/health
+    // 1. Check /api/health (public) and verify unauthenticated protected routes return 401
     const health = await fetch(`http://127.0.0.1:${testPort}/api/health`).then((r) => r.json());
     assert.equal(health.ok, true);
 
-    // 2. Check built-in precon endpoint
+    const unauthPrecons = await fetch(`http://127.0.0.1:${testPort}/api/precons`);
+    assert.equal(unauthPrecons.status, 401);
+
+    const unauthRooms = await fetch(`http://127.0.0.1:${testPort}/api/rooms`);
+    assert.equal(unauthRooms.status, 401);
+
+    // Helper to create test user accounts for authenticated API & WS play
+    const registerUser = async (username, displayName) => {
+      const r = await fetch(`http://127.0.0.1:${testPort}/api/auth/register`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username, password: 'testpassword', displayName }),
+      });
+      assert.equal(r.status, 201);
+      return r.json();
+    };
+
+    const aliceAcc = await registerUser('alice_p1', 'Alice');
+    const bobAcc = await registerUser('bob_p2', 'Bob');
+    const charlieAcc = await registerUser('charlie_p3', 'Charlie');
+    const danaAcc = await registerUser('dana_p4', 'Dana');
+
+    // 2. Check built-in precon endpoint (authenticated)
     const precon = await fetch(
-      `http://127.0.0.1:${testPort}/api/precons/builtin-draconic-destruction`
+      `http://127.0.0.1:${testPort}/api/precons/builtin-draconic-destruction`,
+      { headers: { Authorization: `Bearer ${aliceAcc.token}` } }
     ).then((r) => r.json());
     assert.equal(precon.format, 'commander');
     assert.ok(precon.entries.length > 50);
 
-    // 3. Connect Alice & Bob via WebSocket
+    // 3. Connect Alice & Bob via WebSocket (first verify unauthenticated WS create is rejected!)
     const waitMessage = (ws, predicate) =>
       new Promise((resolve, reject) => {
         const timer = setTimeout(() => reject(new Error('WS message timeout')), 5000);
@@ -256,6 +279,14 @@ test('Live HTTP API + 2-player WebSocket room sync & privacy', async () => {
         ws.on('message', handler);
       });
 
+    const guestWs = new WebSocket(`ws://127.0.0.1:${testPort}/ws`);
+    await new Promise((res, rej) => { guestWs.once('open', res); guestWs.once('error', rej); });
+    const guestErrP = waitMessage(guestWs, (m) => m.type === 'ERROR');
+    guestWs.send(JSON.stringify({ type: 'CREATE_ROOM', playerName: 'Guest', format: 'commander' }));
+    const guestErr = await guestErrP;
+    assert.match(guestErr.message, /sign in/i);
+    guestWs.close();
+
     const aliceWs = new WebSocket(`ws://127.0.0.1:${testPort}/ws`);
     await new Promise((res, rej) => {
       aliceWs.once('open', res);
@@ -269,6 +300,7 @@ test('Live HTTP API + 2-player WebSocket room sync & privacy', async () => {
         playerName: 'Alice',
         format: 'commander',
         deck: makeSampleDeck(),
+        authToken: aliceAcc.token,
       })
     );
     const joinedAlice = await joinedAlicePromise;
@@ -276,7 +308,8 @@ test('Live HTTP API + 2-player WebSocket room sync & privacy', async () => {
 
     // Check /api/rooms/:code summary
     const summary = await fetch(
-      `http://127.0.0.1:${testPort}/api/rooms/${joinedAlice.roomCode}`
+      `http://127.0.0.1:${testPort}/api/rooms/${joinedAlice.roomCode}`,
+      { headers: { Authorization: `Bearer ${aliceAcc.token}` } }
     ).then((r) => r.json());
     assert.equal(summary.playerCount, 1);
 
@@ -291,6 +324,7 @@ test('Live HTTP API + 2-player WebSocket room sync & privacy', async () => {
         type: 'JOIN_ROOM',
         roomCode: joinedAlice.roomCode,
         playerName: 'Bob',
+        authToken: bobAcc.token,
       })
     );
     const joinedBob = await joinedBobPromise;
@@ -306,21 +340,37 @@ test('Live HTTP API + 2-player WebSocket room sync & privacy', async () => {
     assert.equal(bobUpdate.state.players[0].hand[0].card.id, HIDDEN_CARD_DEF.id);
 
     // 4. Open rooms API lists this public room
-    const openRooms = await fetch(`http://127.0.0.1:${testPort}/api/rooms`).then((r) => r.json());
+    const openRooms = await fetch(`http://127.0.0.1:${testPort}/api/rooms`, {
+      headers: { Authorization: `Bearer ${aliceAcc.token}` },
+    }).then((r) => r.json());
     assert.ok(openRooms.rooms.some((r) => r.roomCode === joinedAlice.roomCode && r.playerCount === 2));
 
     // 5. Players 3 & 4 (Charlie & Dana) join the same Commander pod
     const charlieWs = new WebSocket(`ws://127.0.0.1:${testPort}/ws`);
     await new Promise((res, rej) => { charlieWs.once('open', res); charlieWs.once('error', rej); });
     const joinedCharlieP = waitMessage(charlieWs, (m) => m.type === 'ROOM_JOINED');
-    charlieWs.send(JSON.stringify({ type: 'JOIN_ROOM', roomCode: joinedAlice.roomCode, playerName: 'Charlie' }));
+    charlieWs.send(
+      JSON.stringify({
+        type: 'JOIN_ROOM',
+        roomCode: joinedAlice.roomCode,
+        playerName: 'Charlie',
+        authToken: charlieAcc.token,
+      })
+    );
     const joinedCharlie = await joinedCharlieP;
     assert.equal(joinedCharlie.state.players.length, 3);
 
     const danaWs = new WebSocket(`ws://127.0.0.1:${testPort}/ws`);
     await new Promise((res, rej) => { danaWs.once('open', res); danaWs.once('error', rej); });
     const joinedDanaP = waitMessage(danaWs, (m) => m.type === 'ROOM_JOINED');
-    danaWs.send(JSON.stringify({ type: 'JOIN_ROOM', roomCode: joinedAlice.roomCode, playerName: 'Dana' }));
+    danaWs.send(
+      JSON.stringify({
+        type: 'JOIN_ROOM',
+        roomCode: joinedAlice.roomCode,
+        playerName: 'Dana',
+        authToken: danaAcc.token,
+      })
+    );
     const joinedDana = await joinedDanaP;
     assert.equal(joinedDana.state.players.length, 4);
 
@@ -336,6 +386,7 @@ test('Live HTTP API + 2-player WebSocket room sync & privacy', async () => {
         roomCode: joinedAlice.roomCode,
         playerName: 'Alice',
         playerId: joinedAlice.playerId,
+        authToken: aliceAcc.token,
       })
     );
     const rejoinedAlice = await rejoinedAliceP;

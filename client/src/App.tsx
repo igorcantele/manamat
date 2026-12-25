@@ -7,7 +7,6 @@ import {
   Sparkles,
   AlertCircle,
   X,
-  User,
   LogOut,
   Cloud,
   Trophy,
@@ -117,11 +116,11 @@ export function App() {
   const [lobbyDeckId, setLobbyDeckId] = useState<string | null>(null);
   const [initialRoomCode, setInitialRoomCode] = useState('');
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [authChecked, setAuthChecked] = useState(false);
   const [authConfig, setAuthConfig] = useState<AuthConfig>({
     googleClientId: null,
     storageMode: 'file',
   });
-  const [authModalOpen, setAuthModalOpen] = useState(false);
   const [socialModalTab, setSocialModalTab] = useState<'friends' | 'history' | null>(null);
   const [friends, setFriends] = useState<FriendRecord[]>([]);
   const [incomingInvites, setIncomingInvites] = useState<RoomInvite[]>([]);
@@ -138,22 +137,26 @@ export function App() {
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      const [cfg, user] = await Promise.all([fetchAuthConfig(), fetchCurrentUser()]);
-      if (cancelled) return;
-      setAuthConfig(cfg);
-      if (user) {
-        setAuthUser(user);
-        setPlayerName(user.displayName || user.username);
-        savePlayerName(user.displayName || user.username);
-        try {
-          const merged = await syncCloudDecks(loadSavedDecks());
-          if (!cancelled) {
-            setDecks(merged);
-            setActiveDeckId((prev) => prev ?? merged[0]?.id ?? null);
+      try {
+        const [cfg, user] = await Promise.all([fetchAuthConfig(), fetchCurrentUser()]);
+        if (cancelled) return;
+        setAuthConfig(cfg);
+        if (user) {
+          setAuthUser(user);
+          setPlayerName(user.displayName || user.username);
+          savePlayerName(user.displayName || user.username);
+          try {
+            const merged = await syncCloudDecks(loadSavedDecks());
+            if (!cancelled) {
+              setDecks(merged);
+              setActiveDeckId((prev) => prev ?? merged[0]?.id ?? null);
+            }
+          } catch {
+            // keep local decks if offline
           }
-        } catch {
-          // keep local decks if offline
         }
+      } finally {
+        if (!cancelled) setAuthChecked(true);
       }
     })();
     return () => {
@@ -243,17 +246,11 @@ export function App() {
     };
     window.addEventListener('pagehide', onPageHide);
 
-    // Check URL query parameter (?room=CODE)
+    // Remember ?room=CODE from URL (only entered after user is authenticated!)
     const params = new URLSearchParams(window.location.search);
     const code = params.get('room')?.trim().toUpperCase();
     if (code) {
-      const prevSeat = loadSavedSeat();
-      if (prevSeat && prevSeat.roomCode === code) {
-        client.joinRoom(code, prevSeat.playerName, prevSeat.playerId);
-      } else {
-        setInitialRoomCode(code);
-        setLobbyOpen(true);
-      }
+      setInitialRoomCode(code);
     }
 
     return () => {
@@ -261,6 +258,17 @@ export function App() {
       client.disconnect();
     };
   }, []);
+
+  // Once signed in, handle any ?room=CODE in the URL (auto-reclaim seat or open Join prompt)
+  useEffect(() => {
+    if (!authChecked || !authUser || !initialRoomCode || tableMode !== 'none') return;
+    const prevSeat = loadSavedSeat();
+    if (prevSeat && prevSeat.roomCode === initialRoomCode) {
+      wsRef.current?.joinRoom(initialRoomCode, prevSeat.playerName, prevSeat.playerId);
+    } else {
+      setLobbyOpen(true);
+    }
+  }, [authChecked, authUser, initialRoomCode, tableMode]);
 
   // Track real user activity while seated in an online room (throttled every 30s)
   // so players watching others' turns stay active while truly AFK tabs get kicked after 5 min.
@@ -285,7 +293,7 @@ export function App() {
 
   const handleAuthenticated = async (user: AuthUser) => {
     setAuthUser(user);
-    setAuthModalOpen(false);
+    setKickedNotice(null);
     setPlayerName(user.displayName || user.username);
     savePlayerName(user.displayName || user.username);
     try {
@@ -298,6 +306,29 @@ export function App() {
   };
 
   const handleLogout = async () => {
+    if (tableMode === 'online') {
+      wsRef.current?.leaveAndDisconnect();
+    } else {
+      wsRef.current?.disconnect();
+    }
+    saveSeat(null);
+    setTableMode('none');
+    setRoomState(null);
+    setLobbyOpen(false);
+    setLobbyError(null);
+    setKickedNotice(null);
+    setSocialModalTab(null);
+    setFriends([]);
+    setIncomingInvites([]);
+    setInitialRoomCode('');
+    setDecks([]);
+    setActiveDeckId(null);
+    saveDecks([]);
+    const url = new URL(window.location.href);
+    if (url.searchParams.has('room')) {
+      url.searchParams.delete('room');
+      window.history.replaceState({}, '', url.toString());
+    }
     await logoutAccount();
     setAuthUser(null);
   };
@@ -469,6 +500,30 @@ export function App() {
     );
   };
 
+  // Strict Auth Gate: unauthenticated users can ONLY access the Login / Sign Up page
+  if (!authChecked) {
+    return (
+      <div className="playmat-surface flex min-h-[100dvh] w-full flex-col items-center justify-center gap-3 text-slate-300">
+        <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-amber-400 to-amber-600 text-slate-950 shadow-lg shadow-amber-500/20 animate-pulse">
+          <Sparkles className="h-6 w-6" />
+        </div>
+        <p className="text-xs font-medium text-slate-400">Loading ManaMat...</p>
+      </div>
+    );
+  }
+
+  if (!authUser) {
+    return (
+      <AuthModal
+        authConfig={authConfig}
+        fullPage={true}
+        pendingRoomCode={initialRoomCode || undefined}
+        notice={kickedNotice}
+        onAuthenticated={(u) => void handleAuthenticated(u)}
+      />
+    );
+  }
+
   // Fullscreen Tabletop Mode
   if (tableMode !== 'none' && roomState) {
     return (
@@ -589,59 +644,46 @@ export function App() {
               Online Room
             </button>
 
-            {authUser ? (
-              <>
-                <button
-                  type="button"
-                  onClick={() => setSocialModalTab('friends')}
-                  className="relative flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-semibold text-slate-200 hover:border-amber-500/60 hover:bg-slate-800"
-                >
-                  <Trophy className="h-3.5 w-3.5 text-amber-400" />
-                  Friends & History
-                  {socialBadgeCount > 0 && (
-                    <span className="rounded-full bg-red-500 px-1.5 text-[10px] font-bold text-white">
-                      {socialBadgeCount}
-                    </span>
-                  )}
-                </button>
-                <div className="flex items-center gap-1.5 rounded-lg border border-emerald-500/35 bg-emerald-950/30 px-2.5 py-1 text-xs">
-                  {authUser.avatarUrl ? (
-                    <img
-                      src={authUser.avatarUrl}
-                      alt={authUser.displayName}
-                      className="h-5 w-5 rounded-full object-cover"
-                    />
-                  ) : (
-                    <span className="flex h-5 w-5 items-center justify-center rounded-full bg-amber-500/25 text-[10px] font-bold text-amber-300">
-                      {authUser.displayName.slice(0, 1).toUpperCase()}
-                    </span>
-                  )}
-                  <span className="max-w-[110px] truncate font-semibold text-slate-100">
-                    {authUser.displayName}
-                  </span>
-                  <span title="Decks synced to your account">
-                    <Cloud className="h-3.5 w-3.5 text-emerald-400" />
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => void handleLogout()}
-                    title="Sign out"
-                    className="ml-0.5 rounded p-0.5 text-slate-400 hover:bg-slate-800 hover:text-white"
-                  >
-                    <LogOut className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              </>
-            ) : (
+            <button
+              type="button"
+              onClick={() => setSocialModalTab('friends')}
+              className="relative flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-semibold text-slate-200 hover:border-amber-500/60 hover:bg-slate-800"
+            >
+              <Trophy className="h-3.5 w-3.5 text-amber-400" />
+              Friends & History
+              {socialBadgeCount > 0 && (
+                <span className="rounded-full bg-red-500 px-1.5 text-[10px] font-bold text-white">
+                  {socialBadgeCount}
+                </span>
+              )}
+            </button>
+            <div className="flex items-center gap-1.5 rounded-lg border border-emerald-500/35 bg-emerald-950/30 px-2.5 py-1 text-xs">
+              {authUser.avatarUrl ? (
+                <img
+                  src={authUser.avatarUrl}
+                  alt={authUser.displayName}
+                  className="h-5 w-5 rounded-full object-cover"
+                />
+              ) : (
+                <span className="flex h-5 w-5 items-center justify-center rounded-full bg-amber-500/25 text-[10px] font-bold text-amber-300">
+                  {authUser.displayName.slice(0, 1).toUpperCase()}
+                </span>
+              )}
+              <span className="max-w-[110px] truncate font-semibold text-slate-100">
+                {authUser.displayName}
+              </span>
+              <span title="Decks synced to your account">
+                <Cloud className="h-3.5 w-3.5 text-emerald-400" />
+              </span>
               <button
                 type="button"
-                onClick={() => setAuthModalOpen(true)}
-                className="flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-semibold text-slate-200 hover:border-amber-500/60 hover:bg-slate-800"
+                onClick={() => void handleLogout()}
+                title="Sign out"
+                className="ml-0.5 rounded p-0.5 text-slate-400 hover:bg-slate-800 hover:text-white"
               >
-                <User className="h-3.5 w-3.5 text-amber-400" />
-                Sign In
+                <LogOut className="h-3.5 w-3.5" />
               </button>
-            )}
+            </div>
           </div>
         </div>
       </header>
@@ -697,17 +739,8 @@ export function App() {
         />
       )}
 
-      {/* Account Sign In / Register / Google Login Modal */}
-      {authModalOpen && (
-        <AuthModal
-          authConfig={authConfig}
-          onAuthenticated={(u) => void handleAuthenticated(u)}
-          onClose={() => setAuthModalOpen(false)}
-        />
-      )}
-
       {/* Friends & Match History Modal */}
-      {authUser && socialModalTab && (
+      {socialModalTab && (
         <SocialModal
           authUser={authUser}
           friends={friends}
