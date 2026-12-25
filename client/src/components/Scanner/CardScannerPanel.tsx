@@ -13,13 +13,16 @@ import {
   AlertCircle,
   SwitchCamera,
   SlidersHorizontal,
+  Crop,
 } from 'lucide-react';
 import type { CardDefinition, DeckBoard } from '@shared/types';
 import { makeId } from '@shared/tableEngine';
 import {
   DEFAULT_TITLE_STRIP,
   loadImageFile,
-  scanCardFromSource,
+  loadImageFromDataUrl,
+  scanTitleBoxFromSource,
+  scanUploadedPhoto,
   type CropBoxNormalized,
 } from '../../services/cardOcr';
 import {
@@ -47,6 +50,48 @@ interface PendingScanResult {
   customCardName: string;
 }
 
+/**
+ * Maps an on-screen DOM overlay box (like the amber card frame or green title bar)
+ * into normalized [0..1] coordinates of the underlying <video> stream, accurately
+ * compensating for CSS `object-cover` cropping on both portrait phones and landscape webcams!
+ */
+function mapOverlayRectToVideoSource(
+  video: HTMLVideoElement,
+  overlay: HTMLElement
+): CropBoxNormalized {
+  const vRect = video.getBoundingClientRect();
+  const oRect = overlay.getBoundingClientRect();
+  const vw = video.videoWidth || 1280;
+  const vh = video.videoHeight || 720;
+
+  const videoAspect = vw / vh;
+  const elemAspect = vRect.width / Math.max(1, vRect.height);
+
+  let renderW = vRect.width;
+  let renderH = vRect.height;
+  let offsetX = 0;
+  let offsetY = 0;
+
+  if (videoAspect > elemAspect) {
+    // Video is wider than element: left/right edges are clipped by object-cover
+    renderH = vRect.height;
+    renderW = renderH * videoAspect;
+    offsetX = (vRect.width - renderW) / 2;
+  } else {
+    // Video is taller than element: top/bottom edges are clipped by object-cover
+    renderW = vRect.width;
+    renderH = renderW / videoAspect;
+    offsetY = (vRect.height - renderH) / 2;
+  }
+
+  const x = Math.max(0, Math.min(0.95, (oRect.left - vRect.left - offsetX) / renderW));
+  const y = Math.max(0, Math.min(0.95, (oRect.top - vRect.top - offsetY) / renderH));
+  const w = Math.max(0.05, Math.min(1 - x, oRect.width / renderW));
+  const h = Math.max(0.04, Math.min(1 - y, oRect.height / renderH));
+
+  return { x, y, w, h };
+}
+
 export const CardScannerPanel: React.FC<CardScannerPanelProps> = ({
   onAddCard,
   recentAdds,
@@ -57,13 +102,21 @@ export const CardScannerPanel: React.FC<CardScannerPanelProps> = ({
   const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
   const [framePreset, setFramePreset] = useState<'tight' | 'desk'>('tight');
 
-  // Upload crop adjustment (when user uploads a photo with margins)
-  const [uploadMargin, setUploadMargin] = useState<number>(0); // 0% to 25% inset
+  const [uploadMargin, setUploadMargin] = useState<number>(0);
 
   const [scanning, setScanning] = useState(false);
   const [scanStatus, setScanStatus] = useState<string>('');
   const [queue, setQueue] = useState<PendingScanResult[]>([]);
   const [activeScanId, setActiveScanId] = useState<string | null>(null);
+
+  // Interactive manual re-crop over captured photo
+  const [recropOpen, setRecropOpen] = useState(false);
+  const [dragBox, setDragBox] = useState<{
+    x1: number;
+    y1: number;
+    x2: number;
+    y2: number;
+  } | null>(null);
 
   // Quick-fix manual search inside confirmation pane
   const [manualSearching, setManualSearching] = useState(false);
@@ -71,30 +124,16 @@ export const CardScannerPanel: React.FC<CardScannerPanelProps> = ({
   const [loadingPrintings, setLoadingPrintings] = useState(false);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const guideBoxRef = useRef<HTMLDivElement | null>(null);
+  const titleGuideRef = useRef<HTMLDivElement | null>(null);
+  const confirmPanelRef = useRef<HTMLDivElement | null>(null);
+  const recropImgWrapRef = useRef<HTMLDivElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const nativeCamInputRef = useRef<HTMLInputElement | null>(null);
   const searchAbortRef = useRef<AbortController | null>(null);
 
   const activeScan = queue.find((item) => item.id === activeScanId) ?? queue[0] ?? null;
-
-  // Compute the normalized card guide rect inside the 16:9 / 4:3 video frame
-  const getCameraCardRect = useCallback((): CropBoxNormalized => {
-    const video = videoRef.current;
-    const vw = video?.videoWidth || 1280;
-    const vh = video?.videoHeight || 720;
-    const targetHeightFraction = framePreset === 'tight' ? 0.84 : 0.64;
-    const cardH = vh * targetHeightFraction;
-    const cardW = cardH * (63 / 88);
-    const wNorm = Math.min(0.92, cardW / vw);
-    const hNorm = Math.min(0.92, targetHeightFraction);
-    return {
-      x: (1 - wNorm) / 2,
-      y: (1 - hNorm) / 2,
-      w: wNorm,
-      h: hNorm,
-    };
-  }, [framePreset]);
 
   const stopCamera = useCallback(() => {
     if (streamRef.current) {
@@ -111,7 +150,7 @@ export const CardScannerPanel: React.FC<CardScannerPanelProps> = ({
     setCameraError(null);
     if (!navigator.mediaDevices?.getUserMedia) {
       setCameraError(
-        'Camera access is not available in this browser context. Use "Upload Photos" instead!'
+        'Live camera access requires HTTPS (or localhost). Use "Upload Photos / Snap Photo" instead!'
       );
       return;
     }
@@ -120,12 +159,25 @@ export const CardScannerPanel: React.FC<CardScannerPanelProps> = ({
       const stream = await navigator.mediaDevices.getUserMedia({
         video: {
           facingMode: { ideal: facingMode },
-          width: { ideal: 1280 },
-          height: { ideal: 720 },
+          width: { ideal: 1920 },
+          height: { ideal: 1080 },
         },
         audio: false,
       });
       streamRef.current = stream;
+
+      // Request continuous autofocus on mobile rear cameras if supported
+      const track = stream.getVideoTracks()[0];
+      if (track && typeof track.applyConstraints === 'function') {
+        try {
+          await track.applyConstraints({
+            advanced: [{ focusMode: 'continuous' } as MediaTrackConstraintSet],
+          });
+        } catch {
+          // Not all browsers/devices expose focusMode — ignore safely
+        }
+      }
+
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
         await videoRef.current.play();
@@ -134,7 +186,7 @@ export const CardScannerPanel: React.FC<CardScannerPanelProps> = ({
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Permission denied';
       setCameraError(
-        `Could not start camera (${msg}). You can grant camera permission or switch to "Upload Photos".`
+        `Could not start camera (${msg}). Grant camera permission or switch to "Upload / Snap Photo".`
       );
     }
   }, [facingMode, stopCamera]);
@@ -145,7 +197,6 @@ export const CardScannerPanel: React.FC<CardScannerPanelProps> = ({
     };
   }, [stopCamera]);
 
-  // Restart camera cleanly when switching front/rear while active
   useEffect(() => {
     if (cameraActive && mode === 'camera') {
       void startCamera();
@@ -153,43 +204,52 @@ export const CardScannerPanel: React.FC<CardScannerPanelProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [facingMode]);
 
-  const processOcrAndMatch = async (
-    source: HTMLVideoElement | HTMLImageElement,
-    cardRect: CropBoxNormalized
-  ): Promise<PendingScanResult> => {
-    const ocr = await scanCardFromSource(source, {
-      cardRect,
-      titleStrip: DEFAULT_TITLE_STRIP,
-      onStatus: setScanStatus,
-    });
-    setScanStatus('Matching against Scryfall database...');
-    const matched = await matchScannedCard(ocr.rawText, ocr.collectorHint);
-
-    return {
-      id: makeId('scan'),
-      rawText: ocr.rawText,
-      confidence: ocr.confidence,
-      titlePreviewUrl: ocr.titlePreviewUrl,
-      fullPhotoDataUrl: ocr.fullPhotoDataUrl,
-      selectedCard: matched.bestMatch,
-      candidates: matched.candidates,
-      queryText: matched.queryUsed || ocr.rawText.split('\n')[0] || '',
-      quantity: 1,
-      board: 'main',
-      customCardName: matched.queryUsed || ocr.rawText.split('\n')[0] || 'Custom Card',
-    };
+  const scrollToResultOnMobile = () => {
+    if (window.innerWidth < 1024) {
+      window.setTimeout(() => {
+        confirmPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 120);
+    }
   };
 
   const handleCaptureCamera = async () => {
     const video = videoRef.current;
-    if (!video || !cameraActive || scanning) return;
+    const guideEl = guideBoxRef.current;
+    const titleEl = titleGuideRef.current;
+    if (!video || !guideEl || !titleEl || !cameraActive || scanning) return;
+
     setScanning(true);
     setPrintings([]);
+    setRecropOpen(false);
+    setCameraError(null);
     try {
-      const rect = getCameraCardRect();
-      const result = await processOcrAndMatch(video, rect);
+      const cardRect = mapOverlayRectToVideoSource(video, guideEl);
+      const titleRect = mapOverlayRectToVideoSource(video, titleEl);
+
+      const ocr = await scanTitleBoxFromSource(video, titleRect, {
+        cardRect,
+        onStatus: setScanStatus,
+      });
+
+      setScanStatus('Matching on Scryfall (English & multilingual)...');
+      const matched = await matchScannedCard(ocr.rawText, ocr.collectorHint, ocr.extraLines);
+
+      const result: PendingScanResult = {
+        id: makeId('scan'),
+        rawText: ocr.rawText,
+        confidence: ocr.confidence,
+        titlePreviewUrl: ocr.titlePreviewUrl,
+        fullPhotoDataUrl: ocr.fullPhotoDataUrl,
+        selectedCard: matched.bestMatch,
+        candidates: matched.candidates,
+        queryText: matched.queryUsed || ocr.rawText.split('\n')[0] || '',
+        quantity: 1,
+        board: 'main',
+        customCardName: matched.queryUsed || ocr.rawText.split('\n')[0] || 'Custom Card',
+      };
       setQueue((prev) => [result, ...prev]);
       setActiveScanId(result.id);
+      scrollToResultOnMobile();
     } catch (err) {
       setCameraError(err instanceof Error ? err.message : 'Scan failed');
     } finally {
@@ -222,36 +282,114 @@ export const CardScannerPanel: React.FC<CardScannerPanelProps> = ({
     if (!files || files.length === 0 || scanning) return;
     setScanning(true);
     setPrintings([]);
+    setRecropOpen(false);
+    setCameraError(null);
+
     const list = Array.from(files).filter((f) => f.type.startsWith('image/'));
     try {
-      const m = uploadMargin / 100;
-      const cardRect: CropBoxNormalized = {
-        x: m,
-        y: m,
-        w: Math.max(0.4, 1 - m * 2),
-        h: Math.max(0.4, 1 - m * 2),
-      };
       for (let i = 0; i < list.length; i++) {
         setScanStatus(`Scanning photo ${i + 1} of ${list.length}...`);
         const img = await loadImageFile(list[i]);
-        const result = await processOcrAndMatch(img, cardRect);
-        setQueue((prev) => [...prev, result]);
-        if (i === 0 && !activeScanId) {
-          setActiveScanId(result.id);
-        }
+        const ocr = await scanUploadedPhoto(img, {
+          marginPct: uploadMargin,
+          onStatus: setScanStatus,
+        });
+        setScanStatus('Matching on Scryfall (English & multilingual)...');
+        const matched = await matchScannedCard(ocr.rawText, ocr.collectorHint, ocr.extraLines);
+
+        const result: PendingScanResult = {
+          id: makeId('scan'),
+          rawText: ocr.rawText,
+          confidence: ocr.confidence,
+          titlePreviewUrl: ocr.titlePreviewUrl,
+          fullPhotoDataUrl: ocr.fullPhotoDataUrl,
+          selectedCard: matched.bestMatch,
+          candidates: matched.candidates,
+          queryText: matched.queryUsed || ocr.rawText.split('\n')[0] || '',
+          quantity: 1,
+          board: 'main',
+          customCardName: matched.queryUsed || ocr.rawText.split('\n')[0] || 'Custom Card',
+        };
+        setQueue((prev) => [result, ...prev]);
+        if (i === 0) setActiveScanId(result.id);
       }
+      scrollToResultOnMobile();
     } catch (err) {
       setCameraError(err instanceof Error ? err.message : 'Failed to scan uploaded image');
     } finally {
       setScanning(false);
       setScanStatus('');
       if (fileInputRef.current) fileInputRef.current.value = '';
+      if (nativeCamInputRef.current) nativeCamInputRef.current.value = '';
     }
   };
 
   const updateActiveScan = (updater: (item: PendingScanResult) => PendingScanResult) => {
     if (!activeScan) return;
     setQueue((prev) => prev.map((it) => (it.id === activeScan.id ? updater(it) : it)));
+  };
+
+  // Interactive user drag-to-select title box on the captured photo
+  const handleRecropPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    const wrap = recropImgWrapRef.current;
+    if (!wrap) return;
+    e.preventDefault();
+    const r = wrap.getBoundingClientRect();
+    const x1 = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
+    const y1 = Math.max(0, Math.min(1, (e.clientY - r.top) / r.height));
+    setDragBox({ x1, y1, x2: x1, y2: y1 });
+
+    const onMove = (ev: PointerEvent) => {
+      const x2 = Math.max(0, Math.min(1, (ev.clientX - r.left) / r.width));
+      const y2 = Math.max(0, Math.min(1, (ev.clientY - r.top) / r.height));
+      setDragBox({ x1, y1, x2, y2 });
+    };
+    const onUp = (ev: PointerEvent) => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      const x2 = Math.max(0, Math.min(1, (ev.clientX - r.left) / r.width));
+      const y2 = Math.max(0, Math.min(1, (ev.clientY - r.top) / r.height));
+      setDragBox({ x1, y1, x2, y2 });
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  const handleRunRecrop = async () => {
+    if (!activeScan || !dragBox || scanning) return;
+    const rx = Math.min(dragBox.x1, dragBox.x2);
+    const ry = Math.min(dragBox.y1, dragBox.y2);
+    const rw = Math.abs(dragBox.x2 - dragBox.x1);
+    const rh = Math.abs(dragBox.y2 - dragBox.y1);
+    if (rw < 0.05 || rh < 0.03) return;
+
+    setScanning(true);
+    try {
+      const img = await loadImageFromDataUrl(activeScan.fullPhotoDataUrl);
+      const ocr = await scanTitleBoxFromSource(
+        img,
+        { x: rx, y: ry, w: rw, h: rh },
+        { onStatus: setScanStatus }
+      );
+      setScanStatus('Matching selected text on Scryfall...');
+      const matched = await matchScannedCard(ocr.rawText, undefined, ocr.extraLines);
+      updateActiveScan((it) => ({
+        ...it,
+        rawText: ocr.rawText,
+        confidence: ocr.confidence,
+        titlePreviewUrl: ocr.titlePreviewUrl,
+        selectedCard: matched.bestMatch ?? it.selectedCard,
+        candidates: matched.candidates.length > 0 ? matched.candidates : it.candidates,
+        queryText: matched.queryUsed || ocr.rawText.split('\n')[0] || it.queryText,
+      }));
+      setRecropOpen(false);
+      setDragBox(null);
+    } catch (err) {
+      setCameraError(err instanceof Error ? err.message : 'Re-scan failed');
+    } finally {
+      setScanning(false);
+      setScanStatus('');
+    }
   };
 
   const handleManualQuerySearch = async (query: string) => {
@@ -300,6 +438,8 @@ export const CardScannerPanel: React.FC<CardScannerPanelProps> = ({
     setQueue(remaining);
     setActiveScanId(remaining[0]?.id ?? null);
     setPrintings([]);
+    setRecropOpen(false);
+    setDragBox(null);
   };
 
   const handleConfirmAdd = () => {
@@ -358,11 +498,11 @@ export const CardScannerPanel: React.FC<CardScannerPanelProps> = ({
               }`}
             >
               <Upload className="h-3.5 w-3.5" />
-              Upload Photos
+              Upload / Snap
             </button>
           </div>
           <span className="hidden sm:inline text-[11px] text-emerald-400 font-medium pr-2">
-            100% Free In-Browser OCR · No API Key
+            Free In-Browser OCR · EN + IT/FR/DE/ES
           </span>
         </div>
 
@@ -393,32 +533,43 @@ export const CardScannerPanel: React.FC<CardScannerPanelProps> = ({
                       Scan Physical Cards With Your Camera
                     </h4>
                     <p className="mt-1 max-w-sm text-xs text-slate-400">
-                      Hold a Magic card inside the amber frame so its title bar sits in the top highlight strip, then click Capture (or press Space).
+                      Line up the card's title inside the green box (avoid bright lamp glare) and tap Capture. Works with English, Italian, French, German & Spanish cards!
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => void startCamera()}
-                    className="rounded-lg bg-amber-500 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-amber-400 transition shadow-lg shadow-amber-500/20"
-                  >
-                    Start Camera
-                  </button>
+                  <div className="flex flex-wrap justify-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void startCamera()}
+                      className="rounded-lg bg-amber-500 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-amber-400 transition shadow-lg shadow-amber-500/20"
+                    >
+                      Start Live Camera
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMode('upload')}
+                      className="rounded-lg border border-slate-700 bg-slate-800 px-4 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-700"
+                    >
+                      Or Snap / Upload Photo
+                    </button>
+                  </div>
                 </div>
               )}
 
-              {/* Card Alignment Guide Overlay */}
+              {/* Pixel-Mapped Card Alignment Guide Overlay */}
               {cameraActive && (
                 <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
                   <div
+                    ref={guideBoxRef}
                     className="relative rounded-xl border-2 border-amber-400/90 shadow-[0_0_0_9999px_rgba(2,6,23,0.55)]"
                     style={{
-                      height: framePreset === 'tight' ? '84%' : '64%',
+                      height: framePreset === 'tight' ? '82%' : '62%',
                       aspectRatio: '63 / 88',
                     }}
                   >
-                    {/* Highlighted Title Bar Zone */}
+                    {/* Highlighted Title Bar Zone (exact region cropped for OCR!) */}
                     <div
-                      className="absolute rounded border border-dashed border-emerald-400 bg-emerald-400/15"
+                      ref={titleGuideRef}
+                      className="absolute rounded border-2 border-dashed border-emerald-400 bg-emerald-400/10"
                       style={{
                         left: `${DEFAULT_TITLE_STRIP.x * 100}%`,
                         top: `${DEFAULT_TITLE_STRIP.y * 100}%`,
@@ -426,8 +577,8 @@ export const CardScannerPanel: React.FC<CardScannerPanelProps> = ({
                         height: `${DEFAULT_TITLE_STRIP.h * 100}%`,
                       }}
                     >
-                      <span className="absolute -top-4 left-0 text-[9px] font-bold uppercase tracking-wider text-emerald-300 drop-shadow">
-                        Align Card Name Here
+                      <span className="absolute -top-4 left-0 rounded bg-slate-950/80 px-1 text-[9px] font-bold uppercase tracking-wider text-emerald-300">
+                        Align Card Name Inside Box
                       </span>
                     </div>
                   </div>
@@ -454,7 +605,7 @@ export const CardScannerPanel: React.FC<CardScannerPanelProps> = ({
                       className="flex items-center gap-1.5 rounded-lg bg-amber-500 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
                     >
                       <Sparkles className="h-3.5 w-3.5" />
-                      Capture & Scan (Space)
+                      Capture & Scan
                     </button>
                     <button
                       type="button"
@@ -501,8 +652,34 @@ export const CardScannerPanel: React.FC<CardScannerPanelProps> = ({
             </div>
           </div>
         ) : (
-          /* Photo Upload Dropzone */
+          /* Photo Upload / Native Mobile Camera Snap */
           <div className="flex flex-col gap-3 rounded-xl border border-slate-800 bg-slate-900/50 p-4">
+            <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3">
+              <input
+                ref={nativeCamInputRef}
+                type="file"
+                accept="image/*"
+                capture="environment"
+                className="hidden"
+                onChange={(e) => void handleFilesSelected(e.target.files)}
+              />
+              <div className="text-xs">
+                <div className="font-bold text-amber-200">Best on Mobile: Native Camera</div>
+                <div className="text-[11px] text-slate-300">
+                  Uses your phone's full autofocus & sharpness for super clean OCR.
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={scanning}
+                onClick={() => nativeCamInputRef.current?.click()}
+                className="shrink-0 flex items-center gap-1.5 rounded-lg bg-amber-500 px-3.5 py-2 text-xs font-bold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
+              >
+                <Camera className="h-3.5 w-3.5" />
+                Snap Photo
+              </button>
+            </div>
+
             <div
               onDragOver={(e) => e.preventDefault()}
               onDrop={(e) => {
@@ -510,7 +687,7 @@ export const CardScannerPanel: React.FC<CardScannerPanelProps> = ({
                 void handleFilesSelected(e.dataTransfer.files);
               }}
               onClick={() => fileInputRef.current?.click()}
-              className="flex cursor-pointer flex-col items-center justify-center gap-3 rounded-xl border-2 border-dashed border-slate-700 bg-slate-950/60 p-8 text-center transition hover:border-amber-500/70 hover:bg-slate-900/80"
+              className="flex cursor-pointer flex-col items-center justify-center gap-3 rounded-xl border-2 border-dashed border-slate-700 bg-slate-950/60 p-7 text-center transition hover:border-amber-500/70 hover:bg-slate-900/80"
             >
               <input
                 ref={fileInputRef}
@@ -527,52 +704,25 @@ export const CardScannerPanel: React.FC<CardScannerPanelProps> = ({
                 </>
               ) : (
                 <>
-                  <div className="rounded-full bg-amber-500/15 p-3.5 text-amber-400">
-                    <Upload className="h-7 w-7" />
+                  <div className="rounded-full bg-amber-500/15 p-3 text-amber-400">
+                    <Upload className="h-6 w-6" />
                   </div>
                   <div>
                     <p className="text-sm font-semibold text-slate-100">
-                      Drop card photos here or click to browse
+                      Drop card photos or tap to pick from gallery
                     </p>
                     <p className="mt-1 text-xs text-slate-400">
-                      Select one or multiple card photos (JPG, PNG, WebP). Best results when the card fills most of the frame upright.
+                      Automatically detects titles even with table background around the card, plus supports manual drag-to-crop re-scan.
                     </p>
                   </div>
                 </>
               )}
             </div>
 
-            {/* Native mobile camera photo fallback button (razor-sharp autofocus on iOS/Android) */}
-            <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-900/70 p-3">
-              <input
-                ref={nativeCamInputRef}
-                type="file"
-                accept="image/*"
-                capture="environment"
-                className="hidden"
-                onChange={(e) => void handleFilesSelected(e.target.files)}
-              />
-              <div className="text-xs">
-                <div className="font-semibold text-slate-200">On a phone?</div>
-                <div className="text-[11px] text-slate-400">
-                  Use your phone's native camera for crisp autofocus on card titles.
-                </div>
-              </div>
-              <button
-                type="button"
-                disabled={scanning}
-                onClick={() => nativeCamInputRef.current?.click()}
-                className="shrink-0 flex items-center gap-1.5 rounded-lg bg-amber-500 px-3 py-2 text-xs font-bold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
-              >
-                <Camera className="h-3.5 w-3.5" />
-                Snap Photo
-              </button>
-            </div>
-
             <div className="flex items-center justify-between gap-3 rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2 text-xs">
               <span className="flex items-center gap-1.5 text-slate-300">
                 <SlidersHorizontal className="h-3.5 w-3.5 text-amber-400" />
-                Photo background margin crop: <strong>{uploadMargin}%</strong>
+                Extra border trim: <strong>{uploadMargin}%</strong>
               </span>
               <input
                 type="range"
@@ -617,75 +767,140 @@ export const CardScannerPanel: React.FC<CardScannerPanelProps> = ({
         )}
       </div>
 
-      {/* Right column: Confirm / Quick-Fix Picker */}
-      <div className="lg:col-span-6 flex flex-col gap-3 rounded-xl border border-slate-800 bg-slate-900/60 p-4">
-        <div className="flex items-center justify-between">
+      {/* Right column: Confirm / Quick-Fix / Re-Crop Picker */}
+      <div
+        ref={confirmPanelRef}
+        className="lg:col-span-6 flex flex-col gap-3 rounded-xl border border-slate-800 bg-slate-900/60 p-4"
+      >
+        <div className="flex items-center justify-between gap-2">
           <h3 className="text-sm font-bold text-slate-100 flex items-center gap-2">
             <Sparkles className="h-4 w-4 text-amber-400" />
-            Scan Confirmation Picker
+            Scan Confirmation
             {queue.length > 0 && (
               <span className="rounded-full bg-amber-500/20 px-2 py-0.5 text-[11px] font-bold text-amber-300">
                 {queue.length} pending
               </span>
             )}
           </h3>
-          {queue.length > 1 && (
-            <div className="flex gap-1 overflow-x-auto">
-              {queue.map((q, idx) => (
-                <button
-                  key={q.id}
-                  type="button"
-                  onClick={() => {
-                    setActiveScanId(q.id);
-                    setPrintings([]);
-                  }}
-                  className={`rounded px-2 py-0.5 text-[11px] font-semibold ${
-                    q.id === activeScan?.id
-                      ? 'bg-amber-500 text-slate-950'
-                      : 'bg-slate-800 text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  #{idx + 1}
-                </button>
-              ))}
-            </div>
-          )}
+          <div className="flex items-center gap-1.5">
+            {activeScan && (
+              <button
+                type="button"
+                onClick={() => {
+                  setRecropOpen((v) => !v);
+                  setDragBox(null);
+                }}
+                className={`flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition ${
+                  recropOpen
+                    ? 'border-amber-400 bg-amber-500 text-slate-950'
+                    : 'border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700'
+                }`}
+                title="Draw a box directly over the card name on your photo to re-scan"
+              >
+                <Crop className="h-3 w-3" />
+                Re-Crop Title
+              </button>
+            )}
+            {queue.length > 1 && (
+              <div className="flex gap-1 overflow-x-auto">
+                {queue.map((q, idx) => (
+                  <button
+                    key={q.id}
+                    type="button"
+                    onClick={() => {
+                      setActiveScanId(q.id);
+                      setPrintings([]);
+                      setRecropOpen(false);
+                    }}
+                    className={`rounded px-2 py-0.5 text-[11px] font-semibold ${
+                      q.id === activeScan?.id
+                        ? 'bg-amber-500 text-slate-950'
+                        : 'bg-slate-800 text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    #{idx + 1}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
 
         {!activeScan ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-slate-800 py-14 text-center text-slate-500">
             <ImageIcon className="h-8 w-8 text-slate-600" />
             <p className="text-xs font-medium text-slate-400">
-              Take a picture or drop card photos on the left
+              Take a picture or upload card photos on the left
             </p>
             <p className="max-w-xs text-[11px] text-slate-500">
-              We read the card title locally in your browser using OCR and instantly match the crisp high-res card from Scryfall.
+              Clean threshold OCR reads English, Italian, French, German & Spanish card titles and fetches high-res cards from Scryfall.
             </p>
           </div>
         ) : (
           <div className="flex flex-col gap-3">
+            {/* Interactive Manual Re-Crop Box over Captured Photo */}
+            {recropOpen && (
+              <div className="rounded-xl border border-amber-500/50 bg-slate-950 p-3 space-y-2">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-semibold text-amber-300">
+                    Drag a box tightly around the card's title text:
+                  </span>
+                  <button
+                    type="button"
+                    disabled={!dragBox || scanning}
+                    onClick={() => void handleRunRecrop()}
+                    className="rounded-lg bg-amber-500 px-3 py-1 text-xs font-bold text-slate-950 hover:bg-amber-400 disabled:opacity-40"
+                  >
+                    {scanning ? 'Scanning...' : 'Scan Selected Box'}
+                  </button>
+                </div>
+                <div
+                  ref={recropImgWrapRef}
+                  onPointerDown={handleRecropPointerDown}
+                  className="relative mx-auto max-h-64 w-fit cursor-crosshair select-none touch-none overflow-hidden rounded-lg border border-slate-700"
+                >
+                  <img
+                    src={activeScan.fullPhotoDataUrl}
+                    alt="Re-crop source"
+                    draggable={false}
+                    className="max-h-64 w-auto object-contain pointer-events-none"
+                  />
+                  {dragBox && (
+                    <div
+                      className="pointer-events-none absolute border-2 border-emerald-400 bg-emerald-400/20"
+                      style={{
+                        left: `${Math.min(dragBox.x1, dragBox.x2) * 100}%`,
+                        top: `${Math.min(dragBox.y1, dragBox.y2) * 100}%`,
+                        width: `${Math.abs(dragBox.x2 - dragBox.x1) * 100}%`,
+                        height: `${Math.abs(dragBox.y2 - dragBox.y1) * 100}%`,
+                      }}
+                    />
+                  )}
+                </div>
+              </div>
+            )}
+
             {/* OCR Diagnostic Strip */}
             <div className="flex items-center gap-3 rounded-lg border border-slate-800 bg-slate-950/70 p-2.5">
               <img
                 src={activeScan.titlePreviewUrl}
-                alt="Cropped title"
-                className="h-9 max-w-[150px] rounded border border-slate-700 bg-white object-contain"
+                alt="Processed OCR crop"
+                className="h-10 max-w-[140px] rounded border border-slate-700 bg-white object-contain"
               />
               <div className="min-w-0 flex-1 text-[11px]">
                 <div className="text-slate-400">
                   OCR Read ({activeScan.confidence}% conf):{' '}
                   <span className="font-mono text-amber-200">
-                    {activeScan.rawText.replace(/\n/g, ' ') || '(none)'}
+                    {activeScan.rawText.replace(/\n/g, ' ') || '(none — tap Re-Crop or type below)'}
                   </span>
                 </div>
-                {/* Quick-fix search input */}
                 <div className="relative mt-1.5">
                   <Search className="pointer-events-none absolute top-1/2 left-2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
                   <input
                     type="text"
                     value={activeScan.queryText}
                     onChange={(e) => void handleManualQuerySearch(e.target.value)}
-                    placeholder="Quick-fix card name if OCR missed a letter..."
+                    placeholder="Quick-fix card name (EN or IT/FR/DE/ES)..."
                     className="w-full rounded-md border border-slate-700 bg-slate-900 py-1 pr-2 pl-7 text-xs text-slate-100 placeholder:text-slate-500 focus:border-amber-500 focus:outline-none"
                   />
                   {manualSearching && (
@@ -709,10 +924,10 @@ export const CardScannerPanel: React.FC<CardScannerPanelProps> = ({
                     <img
                       src={activeScan.fullPhotoDataUrl}
                       alt="Captured photo"
-                      className="h-full w-full object-cover opacity-80"
+                      className="h-full w-full object-cover opacity-85"
                     />
                     <div className="absolute inset-x-0 bottom-0 bg-black/80 p-2 text-center text-[11px] text-amber-200">
-                      No exact Scryfall match yet — type above or add raw photo
+                      Tap "Re-Crop Title" or type the name above
                     </div>
                   </div>
                 )}
@@ -748,7 +963,7 @@ export const CardScannerPanel: React.FC<CardScannerPanelProps> = ({
                   ) : (
                     <div className="space-y-1.5">
                       <p className="text-xs text-slate-300">
-                        Couldn't auto-match from the scan. Type the card name in the box above, or save your photo directly as a custom card:
+                        Couldn't auto-match yet. Tap <strong>Re-Crop Title</strong> to highlight just the card's name, type it above, or add your photo directly:
                       </p>
                       <input
                         type="text"
@@ -843,7 +1058,7 @@ export const CardScannerPanel: React.FC<CardScannerPanelProps> = ({
               </div>
             </div>
 
-            {/* Printings picker (when toggled) */}
+            {/* Printings picker */}
             {printings.length > 0 && (
               <div className="rounded-lg border border-slate-800 bg-slate-950/80 p-2">
                 <div className="mb-1.5 flex items-center justify-between text-[11px] text-slate-400">
@@ -889,7 +1104,7 @@ export const CardScannerPanel: React.FC<CardScannerPanelProps> = ({
             {activeScan.candidates.length > 1 && (
               <div>
                 <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                  Other Possible Matches (click to select)
+                  Other Possible Matches (tap to select)
                 </p>
                 <div className="flex gap-2 overflow-x-auto pb-1">
                   {activeScan.candidates.map((cand) => (

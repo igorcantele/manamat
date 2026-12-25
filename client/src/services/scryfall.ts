@@ -116,7 +116,14 @@ export async function searchScryfallCards(
   if (!q) return [];
   const url = `${SCRYFALL_API}/cards/search?q=${encodeURIComponent(q)}&unique=cards&order=edhrec`;
   const res = await fetch(url, { signal });
-  if (res.status === 404) return [];
+  if (res.status === 404) {
+    // Fallback to multilingual search (matches Italian, French, German, Spanish, etc. card names!)
+    const multiUrl = `${SCRYFALL_API}/cards/search?q=${encodeURIComponent(q)}&include_multilingual=true&unique=cards`;
+    const multiRes = await fetch(multiUrl, { signal });
+    if (!multiRes.ok) return [];
+    const multiData = (await multiRes.json()) as { data?: ScryfallRawCard[] };
+    return (multiData.data ?? []).slice(0, 36).map(mapScryfallCard);
+  }
   if (!res.ok) throw new Error(`Scryfall search failed (${res.status})`);
   const data = (await res.json()) as { data?: ScryfallRawCard[] };
   return (data.data ?? []).slice(0, 36).map(mapScryfallCard);
@@ -298,6 +305,7 @@ export async function resolveDeckEntries(
 
 /**
  * Cleans noisy OCR text from a photographed MTG card title bar into candidate search strings.
+ * Preserves Unicode accented letters (e.g. Éowyn, Clavileño, Italian/French/German card titles).
  */
 export function cleanOcrCardTitle(rawText: string): string[] {
   const lines = rawText
@@ -305,28 +313,28 @@ export function cleanOcrCardTitle(rawText: string): string[] {
     .split('\n')
     .map((line) =>
       line
-        // Strip mana symbols or trailing isolated numbers/symbols often misread from mana pips
-        .replace(/[{}[\]()<>|\\/_=~*^%$#@+]+/g, ' ')
-        .replace(/[^A-Za-z0-9',\-\s]/g, ' ')
+        .replace(/[{}[\]()<>|\\/_=~*^%$#@+•·©®™]+/g, ' ')
+        .replace(/[^\p{L}0-9',\-\s]/gu, ' ')
         .replace(/\s+\d+\s*$/g, '')
         .replace(/^\s*\d+\s+/g, '')
         .replace(/\s+/g, ' ')
         .trim()
     )
-    .filter((l) => l.length >= 2 && /[A-Za-z]{2,}/.test(l));
+    .filter((l) => l.length >= 3 && /\p{L}{3,}/u.test(l));
 
   const candidates = new Set<string>();
   for (const line of lines) {
-    // Strip short 1-letter trailing OCR artifacts from mana icons (e.g. "Sol Ring O" -> "Sol Ring")
-    const strippedTrailing = line.replace(/(?:\s+[A-Za-z0-9]){1,3}$/, (m) => {
-      // Keep real short words like "of", "in", "to", "a" only if not at very end
-      return m.trim().split(/\s+/).every((tok) => tok.length === 1) ? '' : m;
-    }).trim();
+    // Strip short 1-letter trailing OCR artifacts from mana icons (e.g. "Sol Ring O G" -> "Sol Ring")
+    const strippedTrailing = line
+      .replace(/(?:\s+[\p{L}0-9]){1,3}$/u, (m) => {
+        const toks = m.trim().split(/\s+/);
+        return toks.every((tok) => tok.length === 1) ? '' : m;
+      })
+      .trim();
 
     if (strippedTrailing.length >= 3) candidates.add(strippedTrailing);
     if (line.length >= 3) candidates.add(line);
 
-    // Also try first 2-4 words if line has trailing noise
     const words = strippedTrailing.split(/\s+/).filter(Boolean);
     if (words.length >= 3) {
       candidates.add(words.slice(0, words.length - 1).join(' '));
@@ -335,12 +343,11 @@ export function cleanOcrCardTitle(rawText: string): string[] {
       candidates.add(words.slice(0, 3).join(' '));
     }
     if (words.length >= 2 && words[0].length <= 2) {
-      // Sometimes left card border creates a bogus 1-2 char prefix
       candidates.add(words.slice(1).join(' '));
     }
   }
 
-  return Array.from(candidates).slice(0, 6);
+  return Array.from(candidates).slice(0, 10);
 }
 
 export interface ScanMatchResult {
@@ -350,11 +357,12 @@ export interface ScanMatchResult {
 }
 
 /**
- * Matches cleaned OCR strings (plus optional collector set/number hint) against Scryfall.
+ * Matches cleaned OCR strings (English OR non-English printed names, plus optional collector hint) against Scryfall.
  */
 export async function matchScannedCard(
   rawOcrText: string,
-  collectorHint?: { setCode?: string; collectorNumber?: string }
+  collectorHint?: { setCode?: string; collectorNumber?: string },
+  extraCandidateLines?: string[]
 ): Promise<ScanMatchResult> {
   const candidatesList: CardDefinition[] = [];
   const seenIds = new Set<string>();
@@ -379,11 +387,12 @@ export async function matchScannedCard(
     }
   }
 
-  const queries = cleanOcrCardTitle(rawOcrText);
-  let queryUsed = queries[0] ?? rawOcrText.trim();
+  const combinedText = [rawOcrText, ...(extraCandidateLines ?? [])].filter(Boolean).join('\n');
+  const queries = cleanOcrCardTitle(combinedText);
+  let queryUsed = queries[0] ?? rawOcrText.split('\n')[0]?.trim() ?? '';
 
-  // 2. Try Scryfall fuzzy named lookup across our top cleaned OCR candidates
-  for (const q of queries.slice(0, 4)) {
+  // 2. Try Scryfall English fuzzy lookup across top cleaned candidates
+  for (const q of queries.slice(0, 5)) {
     try {
       const fuzzy = await fetchCardByFuzzyName(q);
       if (fuzzy) {
@@ -396,23 +405,76 @@ export async function matchScannedCard(
     }
   }
 
-  // 3. Also fetch autocomplete + name search suggestions for quick-confirm picker
+  // 3. Multilingual exact/partial name lookup (critical for Italian, French, German, Spanish, etc. cards!)
+  if (candidatesList.length === 0) {
+    for (const q of queries.slice(0, 4)) {
+      if (q.length < 3) continue;
+      try {
+        const multiRes = await fetch(
+          `${SCRYFALL_API}/cards/search?q=${encodeURIComponent(`"${q}"`)}&include_multilingual=true&unique=cards`
+        );
+        if (multiRes.ok) {
+          const data = (await multiRes.json()) as { data?: ScryfallRawCard[] };
+          for (const raw of (data.data ?? []).slice(0, 6)) {
+            addUnique(mapScryfallCard(raw));
+          }
+          if (candidatesList.length > 0) {
+            queryUsed = q;
+            break;
+          }
+        }
+      } catch {
+        // continue
+      }
+    }
+  }
+
+  // 4. Broad keyword search (both English & multilingual) for quick-confirm alternatives
   const primaryQuery = queries[0] ?? '';
   if (primaryQuery.length >= 3) {
-    try {
-      const searchTerms = primaryQuery
-        .split(/\s+/)
-        .filter((w) => w.length >= 3)
-        .slice(0, 3)
-        .join(' ');
-      if (searchTerms.length >= 3) {
+    const searchTerms = primaryQuery
+      .split(/\s+/)
+      .filter((w) => w.length >= 3)
+      .slice(0, 3)
+      .join(' ');
+    if (searchTerms.length >= 3) {
+      try {
         const searched = await searchScryfallCards(searchTerms);
         for (const c of searched.slice(0, 8)) {
           addUnique(c);
         }
+      } catch {
+        // ignore
       }
-    } catch {
-      // ignore
+    }
+  }
+
+  // 5. Fallback: try individual distinctive longest words from OCR if still empty
+  if (candidatesList.length === 0 && queries.length > 0) {
+    const longWords = Array.from(
+      new Set(
+        queries
+          .join(' ')
+          .split(/\s+/)
+          .filter((w) => w.length >= 5)
+      )
+    )
+      .sort((a, b) => b.length - a.length)
+      .slice(0, 2);
+
+    for (const word of longWords) {
+      try {
+        const searched = await searchScryfallCards(word);
+        for (const c of searched.slice(0, 6)) {
+          addUnique(c);
+        }
+        if (candidatesList.length > 0) {
+          queryUsed = word;
+          break;
+        }
+      } catch {
+        // ignore
+      }
     }
   }
 
