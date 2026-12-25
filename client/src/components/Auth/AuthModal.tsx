@@ -279,23 +279,18 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           </button>
         </form>
 
-        {/* Divider + Google Sign-In */}
-        <div className="my-4 flex items-center gap-3 text-[11px] text-slate-500">
-          <div className="h-px flex-1 bg-slate-800" />
-          <span>OR</span>
-          <div className="h-px flex-1 bg-slate-800" />
-        </div>
-
-        {authConfig.googleClientId ? (
-          <div className="flex justify-center">
-            <div ref={googleBtnRef} />
-          </div>
-        ) : (
-          <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-3 text-center text-[11px] text-slate-400">
-            <strong className="text-slate-200">Google Sign-In ready:</strong> add{' '}
-            <code className="rounded bg-slate-800 px-1 text-amber-300">GOOGLE_CLIENT_ID</code>{' '}
-            to Render Environment Variables to enable the "Continue with Google" button.
-          </div>
+        {/* Google Sign-In (only rendered when GOOGLE_CLIENT_ID is configured) */}
+        {authConfig.googleClientId && (
+          <>
+            <div className="my-4 flex items-center gap-3 text-[11px] text-slate-500">
+              <div className="h-px flex-1 bg-slate-800" />
+              <span>OR</span>
+              <div className="h-px flex-1 bg-slate-800" />
+            </div>
+            <div className="flex justify-center">
+              <div ref={googleBtnRef} />
+            </div>
+          </>
         )}
 
         <p className="mt-3 text-center text-[10px] text-slate-500">
