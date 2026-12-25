@@ -2,7 +2,6 @@ services:
   - type: web
     name: manamat
     runtime: node
-    region: frankfurt
     plan: free
     autoDeploy: true
     buildCommand: npm install --include=dev && npm run build
